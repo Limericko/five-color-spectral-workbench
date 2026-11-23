@@ -17,6 +17,7 @@ class LightControl(QDialog):
         self.sn = ''
         self.table = None
         self.retired = False
+        self.capture_context = None
         self.runner = TaskRunner(self)
         self.runner.completed.connect(self.finished_io)
         self.setWindowTitle('光源控制')
@@ -153,6 +154,8 @@ class LightControl(QDialog):
                 self.window.input_changed()
             else:
                 self.window.file.set_value('', '')
+        self.capture_context = (self.window.context_key() if self.group_mode and
+                                frame.startswith(b'\xfe\x01') and self.window.ohsp.auto else None)
         self.runner.submit(action, lambda: write_frame(port, frame))
         self.status.setText(f'{action} · 正在发送…')
         self.sync()
@@ -171,6 +174,10 @@ class LightControl(QDialog):
                 self.status.setText(str(exc))
         else:
             self.status.setText(f'{action} · 串口已写入，请实测确认')
+            if (not self.retired and self.capture_context == self.window.context_key()
+                    and self.window.ohsp.auto and self.window.ohsp.available()):
+                self.window.ohsp.arm()
+        self.capture_context = None
         if self.retired:
             self.reject()
         else:

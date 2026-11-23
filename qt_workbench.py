@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.23.7 RC19'
+VERSION = '2026.11.23.8 RC20'
 
 
 def display_levels(values):
@@ -226,6 +226,10 @@ class ProductionWindow(QMainWindow):
         self.file = FileInput()
         self.file.changed.connect(self.input_changed)
         right.addWidget(self.file)
+        from qt_ohsp import OhspCapture
+        self.ohsp = OhspCapture(self)
+        self.ohsp.runner.completed.connect(self._tool_work_finished)
+        right.addWidget(self.ohsp)
         self.hint = label('', role='muted')
         self.hint.setWordWrap(True)
         right.addWidget(self.hint)
@@ -280,7 +284,7 @@ class ProductionWindow(QMainWindow):
             self.status_animation.start()
 
     def focus_plot(self, focused):
-        for widget in (self.levels, self.file):
+        for widget in (self.levels, self.file, self.ohsp):
             widget.setVisible(not focused)
         self.hint.setVisible(not focused and bool(self.hint.text()))
         self.saved_actual.setVisible(bool(self._dirty and self.saved_actual.text()) and not focused)
@@ -362,6 +366,8 @@ class ProductionWindow(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def page_changed(self, index):
+        if index != 0:
+            self.ohsp.cancel()
         if '光源控制' in self._tools:
             self._tools['光源控制'].sync()
         try:
@@ -397,6 +403,7 @@ class ProductionWindow(QMainWindow):
         self._show_tool('开始一台', dialog)
 
     def open_task(self, identity, *, show=True):
+        self.ohsp.cancel()
         if self.runner.busy('导入记录'):
             self.notify('正在导入记录，请稍候。')
             return
@@ -521,6 +528,7 @@ class ProductionWindow(QMainWindow):
     def input_changed(self):
         if self._loading or not self.batch or not self.task:
             return
+        self.ohsp.cancel()
         self._clear_peak_preview()
         self._revision += 1
         was_dirty = self._dirty
@@ -654,6 +662,7 @@ class ProductionWindow(QMainWindow):
     def load_group(self, identity):
         if self._loading or not self.batch or identity not in group_ids(self.batch):
             return
+        self.ohsp.cancel()
         self._loading = True
         try:
             if not self.persist_draft():
@@ -800,6 +809,7 @@ class ProductionWindow(QMainWindow):
         self.resume.setVisible(bool(active and self.task['resume_required']))
         self.levels.setEnabled(ready and not busy)
         self.file.setEnabled(ready and not busy)
+        self.ohsp.capture.setEnabled(bool(ready and not busy and not self.levels.invalid_reason()))
         available = bool(self.batch and self.group and get_group(self.batch, self.group).complete)
         self.levels.fill_suggestions.setEnabled(ready and not busy and available)
         self.levels.fill_suggestions.setToolTip(
@@ -1383,10 +1393,11 @@ class ProductionWindow(QMainWindow):
             self.group_table.setVisible(self.width() >= 1040 and not self.plot.focus.isChecked())
 
     def closeEvent(self, event):
+        self.ohsp.cancel()
         if not self.flush():
             event.ignore()
             return
-        if (self.runner.workers or self._callback_depth or
+        if (self.runner.workers or self.ohsp.runner.workers or self._callback_depth or
                 any(tool.runner.workers for tool in self._tools.values() if hasattr(tool, 'runner'))):
             self._close_pending = True
             self.notify('正在完成后台任务并保存记录，完成后退出…')

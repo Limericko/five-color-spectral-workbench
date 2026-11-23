@@ -88,6 +88,47 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     assert port.closed
 
 
+def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp_path, monkeypatch):
+    from datetime import datetime
+    import sqlite3
+    import struct
+    from production_ohsp import COLUMNS
+    capture = window.ohsp
+    capture.path = tmp_path / 'HPCS_tmp.db'
+    with sqlite3.connect(capture.path) as db:
+        db.execute('CREATE TABLE hpcs_test_data (' + ','.join(COLUMNS) + ')')
+        wave = struct.pack('<901f', *([1.0] * 651 + [0.0] * 250))
+        db.execute('INSERT INTO hpcs_test_data VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   (1, '2020-01-02', '03:04:05', 300, 950, wave, 19.2, 7300, 86,
+                    struct.pack('<15f', *range(15)), 1240))
+    window.levels.set_values((718, 338, 543, 151, 37))
+    capture.capture.click()
+    pump(qapp, lambda: capture.base_ready)
+    requests = []
+    monkeypatch.setattr('production_ohsp_menu.start_single_test', requests.append)
+    assert capture.trigger.isVisible()
+    capture.trigger.click()
+    assert requests == [capture.path] and not capture.trigger.isVisible()
+    capture.poll()
+    pump(qapp, lambda: not capture.runner.workers)
+    assert capture.context and not window.store.records(window.task['id'])
+    window.levels.set_values((718, 337, 543, 151, 37))
+    assert capture.context is None
+    capture.capture.click()
+    pump(qapp, lambda: capture.base_ready)
+    with sqlite3.connect(capture.path) as db:
+        stamp = datetime.now()
+        db.execute('UPDATE hpcs_test_data SET TestDate=?,TestTime=?',
+                   (stamp.strftime('%Y-%m-%d'), stamp.strftime('%H:%M:%S')))
+    capture.poll()
+    pump(qapp, lambda: bool(window.store.records(window.task['id'])) and not window.runner.workers)
+    files = list((tmp_path / 'OHSP实测').rglob('*.csv'))
+    assert len(files) == 1 and 'R9,8' in files[0].read_text(encoding='utf-8-sig')
+    record, = window.store.records(window.task['id'])
+    assert record.actual_levels == (718, 337, 543, 151, 37) and len(record.measured.wavelengths) == 651
+    assert capture.context is None
+
+
 def test_green_only_without_standard_and_retest_selected_group(qapp, tmp_path, monkeypatch):
     import csv
     import numpy as np
