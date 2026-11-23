@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.23.8 RC20'
+VERSION = '2026.11.23.9 RC21'
 
 
 def display_levels(values):

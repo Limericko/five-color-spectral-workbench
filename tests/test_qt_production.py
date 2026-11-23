@@ -88,12 +88,25 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     assert port.closed
 
 
-def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp_path, monkeypatch):
+@pytest.mark.parametrize('custom_folder', [False, True])
+def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp_path, monkeypatch, custom_folder):
     from datetime import datetime
     import sqlite3
     import struct
     from production_ohsp import COLUMNS
     capture = window.ohsp
+    if custom_folder:
+        from PySide6.QtWidgets import QFileDialog
+        folder = tmp_path / '实测 CSV'
+        folder.mkdir()
+        monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(folder))
+        capture.choose_csv_directory()
+        assert capture.csv_folder() == folder
+        assert ProductionStore(window.store.path).preference('ohsp_csv_directory') == str(folder)
+        monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: '')
+        capture.choose_csv_directory()
+        capture.set_csv_directory(str(tmp_path / '不存在'))
+        assert capture.csv_folder() == folder
     capture.path = tmp_path / 'HPCS_tmp.db'
     with sqlite3.connect(capture.path) as db:
         db.execute('CREATE TABLE hpcs_test_data (' + ','.join(COLUMNS) + ')')
@@ -122,11 +135,16 @@ def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp
                    (stamp.strftime('%Y-%m-%d'), stamp.strftime('%H:%M:%S')))
     capture.poll()
     pump(qapp, lambda: bool(window.store.records(window.task['id'])) and not window.runner.workers)
-    files = list((tmp_path / 'OHSP实测').rglob('*.csv'))
+    files = list(capture.csv_folder().glob('*.csv'))
     assert len(files) == 1 and 'R9,8' in files[0].read_text(encoding='utf-8-sig')
     record, = window.store.records(window.task['id'])
     assert record.actual_levels == (718, 337, 543, 151, 37) and len(record.measured.wavelengths) == 651
     assert capture.context is None
+    if custom_folder:
+        assert Path(record.measured.input_file.path) == folder / files[0].name
+        capture.reset_directory.trigger()
+        assert capture.csv_folder() == tmp_path / 'OHSP实测' / str(window.task['id'])
+        assert files[0].is_file() and window.store.records(window.task['id'])[0].measured.input_file.path == str(files[0])
 
 
 def test_green_only_without_standard_and_retest_selected_group(qapp, tmp_path, monkeypatch):

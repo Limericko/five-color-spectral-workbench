@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 import sqlite3
+from tempfile import NamedTemporaryFile
 from time import monotonic
 
 from PySide6.QtCore import QTimer
@@ -24,6 +25,7 @@ class OhspCapture(QWidget):
         self.generation = 0
         self.context = None
         self.path = Path(window.store.preference('ohsp_path') or ohsp.DEFAULT_DB)
+        self.csv_directory = window.store.preference('ohsp_csv_directory', '')
         self.auto = bool(window.store.preference('ohsp_auto', True))
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -42,8 +44,40 @@ class OhspCapture(QWidget):
         option.setChecked(self.auto)
         option.toggled.connect(self.set_auto)
         menu.addAction('选择 OHSP 临时数据库…', self.choose)
+        menu.addSeparator()
+        menu.addAction('设置 CSV 保存目录…', self.choose_csv_directory)
+        self.reset_directory = menu.addAction('恢复默认保存目录', lambda: self.set_csv_directory(''))
+        self.reset_directory.setEnabled(bool(self.csv_directory))
         options.setMenu(menu)
         row.addWidget(options)
+
+    def csv_folder(self):
+        if self.csv_directory:
+            return Path(self.csv_directory)
+        folder = self.window.store.path.parent / 'OHSP实测'
+        if self.window.task:
+            folder /= str(self.window.task['id'])
+        return folder
+
+    def choose_csv_directory(self):
+        folder = self.csv_folder()
+        initial = folder if folder.is_dir() else self.window.store.path.parent
+        selected = QFileDialog.getExistingDirectory(self, '选择 OHSP 实测 CSV 保存目录', str(initial))
+        if selected:
+            self.set_csv_directory(selected)
+
+    def set_csv_directory(self, selected):
+        try:
+            if selected:
+                with NamedTemporaryFile(dir=selected, prefix='.ohsp-', suffix='.tmp'):
+                    pass
+            self.window.store.set_preference('ohsp_csv_directory', selected)
+        except (OSError, sqlite3.Error) as exc:
+            self.status.setText(f'保存目录设置失败：{exc}')
+            return
+        self.csv_directory = selected
+        self.reset_directory.setEnabled(bool(selected))
+        self.status.setText(f'CSV 保存目录：{self.csv_folder()}')
 
     def set_auto(self, enabled):
         self.auto = enabled
@@ -144,8 +178,7 @@ class OhspCapture(QWidget):
             if not ohsp.fresh(row, self.baseline, self.started):
                 return
             w = self.window
-            dest = w.store.path.parent / 'OHSP实测' / str(w.task['id'])
-            path = ohsp.export_csv(row, dest, display_number(w.batch, w.group))
+            path = ohsp.export_csv(row, self.csv_folder(), display_number(w.batch, w.group))
             self.cancel()
             w.file.set_value(path, '')
             self.status.setText(f'收到 {row["TestTime"]} 实测')
