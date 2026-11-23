@@ -1,0 +1,19 @@
+{
+  "source_sha256": "17f9a2fa7748f376248f831946164c526f440a7fb6c6a334aaad73a911aab170",
+  "qt_scale_factor": "1",
+  "scope": "local process / simulated layout sizes, not physical monitor DPI verification",
+  "preview_seconds": 0.15555079997284338,
+  "import": {
+    "added_tasks": 1,
+    "added_measurements": 10,
+    "skipped": 0
+  },
+  "import_seconds": 0.3577680999878794,
+  "task_count": 1,
+  "group_count": 11,
+  "record_count": 10,
+  "group_switch_p95_ms": 69.03839996084571,
+  "group_switch_max_ms": 86.18169999681413,
+  "group_switch_definition": "load_group including draw event processing; imported record fixture",
+  "source_unchanged": true
+}

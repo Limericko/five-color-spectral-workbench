@@ -1,0 +1,18 @@
+{
+  "package": "G:\\坚果云\\先奥科技-机械部门\\其他-研发记录-ph\\CODE\\朗极鑫五色光源校准\\五色光源重建工具_20260812_Windows_x64\\五色光源重建工具_20260812_Windows_x64\\releases\\2026.09.27.1-RC1_production_20260927_141106\\五色光源生产工作台",
+  "files_checked": 704,
+  "scope": "fresh copied path and sanitized runtime env on same Windows host, not a separate computer",
+  "copied_selfcheck_seconds": 9.286464700009674,
+  "launches": [
+    {
+      "elapsed_to_ready_seconds": 1.5947532000136562,
+      "runtime_elapsed_seconds": 1.282,
+      "exit_code": 0
+    },
+    {
+      "elapsed_to_ready_seconds": 1.5428679999895394,
+      "runtime_elapsed_seconds": 1.232,
+      "exit_code": 0
+    }
+  ]
+}

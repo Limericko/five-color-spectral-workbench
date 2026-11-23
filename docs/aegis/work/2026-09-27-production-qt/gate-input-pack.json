@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "baselineRefs": [],
+  "impactStatement": "docs/aegis/work/2026-09-27-production-qt/impact-statement-draft.json",
+  "compatPlan": "Compatibility boundary not yet refined.",
+  "retirementPlan": "not-yet-verified",
+  "evidenceBundle": [
+    "docs/aegis/work/2026-09-27-production-qt/evidence-bundle-draft-history-scale.json",
+    "docs/aegis/work/2026-09-27-production-qt/evidence-bundle-draft-local-performance.json"
+  ]
+}

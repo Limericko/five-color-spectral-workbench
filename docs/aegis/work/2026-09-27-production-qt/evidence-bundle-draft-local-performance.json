@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "artifactKey": "historical-fixture",
+  "type": "local-measurement",
+  "source": "docs/aegis/work/2026-09-27-production-qt/evidence/local_verification_scale1.json",
+  "summary": "只读历史副本1任务11组10实测：预览0.15秒导入0.33秒；不可变批次缓存后切组P95约64毫秒，原SHA256不变；本机非生产机证据",
+  "verifier": "coordinator",
+  "sliceId": "local-performance",
+  "evidenceStatus": "evidence-finalized",
+  "updatedAt": "2026-09-27"
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "requestedOutcome": "执行已确认的路线2：Qt生产主界面、原计算核心、本机SQLite、旧记录导入与完整发布验证",
+  "goal": "执行已确认的路线2：Qt生产主界面、原计算核心、本机SQLite、旧记录导入与完整发布验证",
+  "successEvidence": [],
+  "stopCondition": "Stop when success evidence is satisfied or a blocker/risk requires pause.",
+  "nonGoals": [],
+  "scope": "单机离线人工调档CSV、生产历史工程三页、保留算法口径和原数据",
+  "changeKinds": [
+    "architecture"
+  ],
+  "riskHints": []
+}

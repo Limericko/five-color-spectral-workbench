@@ -1,0 +1,26 @@
+{
+  "tasks": 1000,
+  "measurements": 10000,
+  "synthetic": true,
+  "seeding": "single transaction fixture construction, not measured user save speed",
+  "seed_seconds": 97.47026580001693,
+  "bytes": 117919744,
+  "timings": {
+    "first_page": {
+      "milliseconds": 3.0831999611109495,
+      "rows": 50
+    },
+    "device_filter": {
+      "milliseconds": 2.21950002014637,
+      "rows": 10
+    },
+    "status_filter": {
+      "milliseconds": 2.1271000150591135,
+      "rows": 50
+    },
+    "page_20": {
+      "milliseconds": 3.415999992284924,
+      "rows": 50
+    }
+  }
+}

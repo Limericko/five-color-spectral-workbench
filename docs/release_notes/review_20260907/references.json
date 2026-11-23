@@ -1,0 +1,96 @@
+{
+  "review_date": "2026-09-07",
+  "scope": "面向当前五色光源项目的定向文献调研，不是穷尽性系统综述。仅以论文原始出版记录、研究机构及官方文档作为论据。",
+  "sources": [
+    {
+      "id": "S1",
+      "authors": "Irena Fryc; Steven W. Brown; Yoshihiro Ohno",
+      "year": 2005,
+      "title": "Spectral Matching With an LED-Based Spectrally Tunable Light Source",
+      "publication": "Proceedings of SPIE 5941, 59411I",
+      "doi": "10.1117/12.614952",
+      "url": "https://www.nist.gov/publications/spectral-matching-led-based-spectrally-tunable-light-source",
+      "reviewed_material": "NIST 官方论文摘要及出版信息",
+      "relevance": "多通道 LED、混光、标准仪器测量与反馈控制构成完整的可调光谱系统。"
+    },
+    {
+      "id": "S2",
+      "authors": "Fuzheng Zhang; Haisong Xu; Zhehong Wang",
+      "year": 2016,
+      "title": "Spectral design methods for multi-channel LED light sources based on differential evolution",
+      "publication": "Applied Optics 55(28), 7771–7781",
+      "doi": "10.1364/AO.55.007771",
+      "url": "https://opg.optica.org/ao/abstract.cfm?uri=ao-55-28-7771",
+      "reviewed_material": "Optica 官方摘要及出版信息；未取得付费全文",
+      "relevance": "光谱匹配和指定照度需要分别纳入目标；所用差分进化算法不意味着当前五变量凸最小二乘需要替换。"
+    },
+    {
+      "id": "S3",
+      "authors": "Qianbing Gong; Luyao Tang; Muqing Liu",
+      "year": 2019,
+      "title": "Solar spectrum matching by LEDs based on the influence of driving current on peak wavelength",
+      "publication": "Applied Optics 58(11), 2803–2808",
+      "doi": "10.1364/AO.58.002803",
+      "url": "https://opg.optica.org/ao/abstract.cfm?uri=ao-58-11-2803",
+      "reviewed_material": "Optica 官方摘要及出版信息；未取得付费全文",
+      "relevance": "驱动条件会影响 LED 峰位，光谱模型可需要驱动变量；不能把该论文中的电流范围及位移量直接套用于本项目 PWM。"
+    },
+    {
+      "id": "S4",
+      "authors": "Aleix Llenas; Josep Carreras",
+      "year": 2019,
+      "title": "Arbitrary spectral matching using multi-LED lighting systems",
+      "publication": "Optical Engineering 58(3), 035105",
+      "doi": "10.1117/1.OE.58.3.035105",
+      "url": "https://www.spiedigitallibrary.org/journals/optical-engineering/volume-58/issue-3/035105/Arbitrary-spectral-matching-using-multi-LED-lighting-systems/10.1117/1.OE.58.3.035105.full",
+      "reviewed_material": "SPIE 官方出版记录与可检索摘要；全文页面访问受限",
+      "relevance": "开环初值配合闭环反馈，补偿温度或光衰造成的变化。"
+    },
+    {
+      "id": "S5",
+      "authors": "Yoshi Ohno",
+      "year": 2014,
+      "online_publication_date": "2013-10-18",
+      "title": "Practical Use and Calculation of CCT and Duv",
+      "publication": "LEUKOS 10(1), 47–55",
+      "doi": "10.1080/15502724.2014.839020",
+      "url": "https://www.nist.gov/publications/practical-use-and-calculation-cct-and-duv",
+      "reviewed_material": "NIST 官方摘要及出版信息",
+      "relevance": "CCT 应结合到普朗克轨迹的 Duv 使用；Duv 与两光源之间的 Δu′v′不同。"
+    },
+    {
+      "id": "S6",
+      "authors": "Kevin Smet; Michael Royer; Doug Baxter; Eric Bretschneider; Tony Esposito; Kevin Houser; Wendy Luedtke; Kwong Man; Yoshi Ohno",
+      "year": 2024,
+      "online_publication_date": "2023-09-13",
+      "title": "Recommended method for determining the correlated color temperature and distance from the Planckian locus of a light source",
+      "publication": "LEUKOS 20(2), 223–237",
+      "doi": "10.1080/15502724.2023.2248397",
+      "url": "https://www.energy.gov/eere/ssl/articles/recommended-method-determining-correlated-color-temperature-and-distance",
+      "reviewed_material": "美国能源部提供的 19 页作者存档全文；重点核查方法、比较结果和推荐条件",
+      "relevance": "比较 CCT/Duv 算法并建议使用改进 Robertson 方法及适当查找表；属于论文建议，不应表述为已经强制实施的标准。"
+    },
+    {
+      "id": "S7",
+      "authors": "International Commission on Illumination (CIE)",
+      "year": 2019,
+      "title": "Colour-matching functions of CIE 1931 standard colorimetric observer",
+      "doi": "10.25039/CIE.DS.xvudnb9b",
+      "url": "https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer",
+      "csv_url": "https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv",
+      "metadata_url": "https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv_metadata.json",
+      "csv_md5": "17cca777db64b17170f06f67ce9d3ab7",
+      "reviewed_material": "CIE 官方数据说明，下载 1 nm CSV 并核对官方 MD5，与当前 5 nm 插值实现作同波段数值比较",
+      "relevance": "为色度计算提供可溯源参考数据。"
+    },
+    {
+      "id": "S8",
+      "authors": "SciPy developers",
+      "title": "scipy.optimize.lsq_linear and scipy.optimize.nnls",
+      "url": "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.lsq_linear.html",
+      "additional_url": "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.nnls.html",
+      "reviewed_material": "官方算法文档；项目实际验证环境为 SciPy 1.10.1",
+      "relevance": "有界线性最小二乘为凸优化；NNLS 没有 1 的上界，适合作为辅助比较，不是硬件验收判定。"
+    }
+  ]
+}

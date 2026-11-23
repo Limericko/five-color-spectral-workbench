@@ -1,0 +1,4 @@
+# CPython 3.13 Windows x64. Existing numerical versions remain unchanged.
+-r requirements-build.lock
+PySide6-Essentials==6.10.2
+shiboken6==6.10.2

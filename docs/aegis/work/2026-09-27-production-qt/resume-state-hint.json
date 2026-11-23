@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-09-27-production-qt",
+  "lastCheckpointRef": "docs/aegis/work/2026-09-27-production-qt/todo-checkpoint-draft.json",
+  "resumeInstruction": "读实施计划、checkpoint和本轮tool日志；上次包DLL加载失败因PATH中Poppler ICU被错误收集，Qt需系统ICU；builder现已只允许Python+System32 PATH且拦截_internal/icuuc.dll；以前失败目录已移入G:/Personal documents/code/光谱重建/归档_20260927_115501/生产工作台重构_20260927",
+  "knownPartialWork": [
+    "上次冻结源码454回归+13Qt通过；旧数据副本迁移、报告版面、1000任务查询已验证；强化自检加入首次固定A优化+spawnPDF源码通过"
+  ],
+  "mustReadBeforeContinuing": [
+    "docs/aegis/work/2026-09-27-production-qt/10-intent.md",
+    "docs/aegis/work/2026-09-27-production-qt/20-checkpoint.md",
+    "docs/aegis/work/2026-09-27-production-qt/todo-checkpoint-draft.json"
+  ],
+  "unsafeToAssume": [
+    "未有成功新ZIP；旧稳定包及默认启动未改；外部电脑/真实DPI/8h待验收"
+  ]
+}

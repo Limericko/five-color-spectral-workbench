@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "taskId": "2026-09-27-production-qt",
+  "requiredBaselineRefs": [
+    "docs/生产工作台重构方案_20260927.md"
+  ],
+  "deliveredContextRefs": [],
+  "acknowledgedBeforePlanRefs": [
+    "docs/生产工作台重构方案_20260927.md"
+  ],
+  "citedInPlanRefs": [
+    "docs/aegis/work/2026-09-27-production-qt/实施计划.md"
+  ],
+  "missingRefs": [],
+  "decision": "continue"
+}

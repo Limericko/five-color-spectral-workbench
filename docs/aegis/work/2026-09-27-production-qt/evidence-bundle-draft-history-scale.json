@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "artifactKey": "history-scale",
+  "type": "synthetic-benchmark",
+  "source": "docs/aegis/work/2026-09-27-production-qt/evidence/history_scale.json",
+  "summary": "合成1000任务10000测量，117919744字节；摘要首屏50条约3.1ms，筛选约2.2ms；仅数据库查询，不含UI或采集速度",
+  "verifier": "coordinator",
+  "sliceId": "history-scale",
+  "evidenceStatus": "evidence-finalized",
+  "updatedAt": "2026-09-27"
+}
