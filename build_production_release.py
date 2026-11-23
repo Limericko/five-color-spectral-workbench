@@ -13,7 +13,7 @@ import sys
 from package_integrity import write_distribution
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2026.11.23.6-RC18'
+VERSION = '2026.11.23.7-RC19'
 
 
 def run(command, log, env, **kwargs):
@@ -52,6 +52,7 @@ def main():
     inputs = sorted(ROOT.glob('*.py')) + sorted(ROOT.glob('*.spec')) + sorted(ROOT.glob('*.lock'))
     inputs += sorted((ROOT / 'tests').glob('*.py'))
     inputs.append(ROOT / 'data/production.ico')
+    inputs.append(ROOT / 'data/ljx_manual_4096.csv')
     hashes = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     with (release / 'build.log').open('w', encoding='utf-8') as log:
         if args.verified_tests:

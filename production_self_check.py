@@ -32,6 +32,9 @@ def run(app, folder):
     import group_transfer as gt
     from group_measurement_report import export_group_measurement_report
     from qt_workbench import ProductionWindow
+    from qt_light_control import LightControl
+    from production_light import read_table, level_frame
+    assert level_frame(read_table(), (718, 338, 543, 151, 37)).hex() == 'fe01134e29ef1f3c0aa902a655ef0d0a'
     store = ProductionStore(Path(folder) / 'selfcheck.sqlite3')
     task = store.create_task(dict(device='SELF-CHECK'))
     batch = synthetic_batch()

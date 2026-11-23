@@ -62,6 +62,32 @@ def measurement_file(tmp_path, batch):
     return path
 
 
+def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_path):
+    import qt_light_control as light
+    from types import SimpleNamespace
+    from test_production_light import FakePort
+    port = FakePort(b'')
+    port.port = 'COM_TEST'
+    monkeypatch.setattr(light, 'comports', lambda: [SimpleNamespace(device=port.port, description='test')])
+    monkeypatch.setattr(light, 'connect_light', lambda *_: (port, 'SN202501150004'))
+    window.light_control()
+    dlg = window._tools['光源控制']
+    dlg.link.click()
+    pump(qapp, lambda: not dlg.runner.workers)
+    window.levels.set_values((718, 527, 543, 151, 37))
+    assert not dlg.send.isEnabled() and 'R 527档' in dlg.preview.text()
+    window.levels.set_values((718, 338, 543, 151, 37))
+    window.file.set_value(str(tmp_path / 'previous.csv'))
+    assert dlg.send.isEnabled() and not port.frames
+    dlg.send.click()
+    pump(qapp, lambda: not dlg.runner.workers)
+    assert port.frames == [bytes.fromhex('FE01 134E 29EF 1F3C 0AA9 02A6 55EF0D0A')]
+    assert window.file.value() == ('', '') and not window.save_button.isEnabled()
+    assert '串口已写入' in dlg.status.text()
+    dlg.close()
+    assert port.closed
+
+
 def test_green_only_without_standard_and_retest_selected_group(qapp, tmp_path, monkeypatch):
     import csv
     import numpy as np

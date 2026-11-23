@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.23.6 RC18'
+VERSION = '2026.11.23.7 RC19'
 
 
 def display_levels(values):
@@ -72,6 +72,8 @@ class ProductionWindow(QMainWindow):
         self.identity.setMinimumWidth(0)
         self.identity.setWordWrap(True)
         top.addWidget(self.identity, 1)
+        self.bench_light = button('光源串口试调…', self.light_control)
+        top.addWidget(self.bench_light)
         top.addWidget(button('开始一台', self.new_task))
         self.tabs = QTabWidget()
         self.production = QStackedWidget()
@@ -219,6 +221,7 @@ class ProductionWindow(QMainWindow):
         self.levels.fill_suggestions.show()
         self.levels.fill_requested.connect(self.fill_prediction)
         self.levels.changed.connect(self.input_changed)
+        self.levels.layout().addWidget(button('光源下发…', self.light_control), 0, 6)
         right.addWidget(self.levels)
         self.file = FileInput()
         self.file.changed.connect(self.input_changed)
@@ -359,6 +362,8 @@ class ProductionWindow(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def page_changed(self, index):
+        if '光源控制' in self._tools:
+            self._tools['光源控制'].sync()
         try:
             if index == 1:
                 self.history.refresh()
@@ -397,7 +402,7 @@ class ProductionWindow(QMainWindow):
             return
         if not self.flush():
             return
-        for key in ('各路峰高', '小步调优', '组配置'):
+        for key in ('各路峰高', '小步调优', '组配置', '光源控制'):
             if key in self._tools:
                 self._tools[key].close()
         self._context += 1
@@ -762,6 +767,8 @@ class ProductionWindow(QMainWindow):
     def refresh_actions(self):
         if not hasattr(self, 'save_button'):
             return
+        self.bench_light.setVisible(self.batch is None)
+        self.bench_light.setEnabled(not self._transition)
         peaks = self._tools.get('各路峰高')
         if peaks is not None and self.group in peaks.numbers:
             loading = self.runner.busy('刷新峰高 CSV') or self.runner.busy(f'读取各路峰高 {self._peak_request}')
@@ -799,6 +806,8 @@ class ProductionWindow(QMainWindow):
             '将建议填入本组输入；调光后选择新实测文件再保存。' if available else '本组没有完整可用的预测档位')
         if self.batch:
             self.group_status.setText(reason or ('输入未保存' if self._dirty else current.get('status', '')))
+        if '光源控制' in self._tools:
+            self._tools['光源控制'].sync()
 
     def arm_confirmation(self):
         self._confirm_ready = True
@@ -1315,6 +1324,11 @@ class ProductionWindow(QMainWindow):
         from qt_engineering import AnalysisDialog
         if not self._raise_tool('单组分析'):
             self._show_tool('单组分析', AnalysisDialog(self))
+
+    def light_control(self):
+        if not self._transition and not self._raise_tool('光源控制'):
+            from qt_light_control import LightControl
+            self._show_tool('光源控制', LightControl(self))
 
     def batch_analysis(self):
         from qt_batch_compare import BatchComparisonDialog
