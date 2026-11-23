@@ -66,3 +66,26 @@ def test_short_write_never_retries():
     with pytest.raises(OSError):
         write_frame(port, b'abc')
     assert port.frames == [b'abc']
+
+
+def test_capture_rejects_missing_database_and_zero_basis_before_send(tmp_path):
+    import sqlite3
+    from threading import Event
+    from production_calibration_capture import acquire
+    port = FakePort(b'')
+    args = (port, read_table(), tmp_path / 'missing.db', tmp_path)
+    with pytest.raises(ValueError, match='非零'):
+        acquire(*args, 'basis', (1, 2, 0, 4, 5), Event(), lambda _: None)
+    with pytest.raises(sqlite3.OperationalError):
+        acquire(*args, 'anchor', (1, 2, 3, 4, 5), Event(), lambda _: None)
+    assert not port.frames
+
+
+def test_identical_ohsp_spectrum_requires_new_record_or_timestamp():
+    from datetime import datetime, timedelta
+    from production_ohsp import fresh
+    now = datetime.now().replace(microsecond=0)
+    base = dict(ID=1, TestDate=now.date().isoformat(), TestTime=now.time().isoformat(), Spect1nmData=b'abc')
+    assert not fresh(dict(base), base, now)
+    assert fresh(dict(base, ID=2), base, now)
+    assert not fresh(dict(base, ID=2), base, now + timedelta(seconds=1))

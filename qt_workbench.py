@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.23.9 RC21'
+VERSION = '2026.11.23.12 RC24'
 
 
 def display_levels(values):
@@ -92,10 +92,16 @@ class ProductionWindow(QMainWindow):
         welcome_layout.addStretch()
         self.production.addWidget(self.welcome)
         self.preparation = PreparationForm()
+        self.preparation.capture_requested.connect(lambda key: self.preparation_capture(self.preparation, key))
         self.preparation.generate.connect(self.generate)
         self.preparation.changed.connect(self.preparation_changed)
         self.production.addWidget(self.preparation)
         self.tuning = self._build_tuning()
+        settings = button('采集设置')
+        settings.setMenu(self.ohsp.menu)
+        top.addWidget(settings)
+        self.preparation.standard_file.layout().addWidget(button('下发采集…', lambda:
+            self.capture_file(self.preparation, self.preparation.standard_file, '标准光谱')))
         self.production.addWidget(self.tuning)
         self.history = HistoryPage(store)
         self.history.open_task.connect(self.open_task)
@@ -221,7 +227,7 @@ class ProductionWindow(QMainWindow):
         self.levels.fill_suggestions.show()
         self.levels.fill_requested.connect(self.fill_prediction)
         self.levels.changed.connect(self.input_changed)
-        self.levels.layout().addWidget(button('光源下发…', self.light_control), 0, 6)
+        self.levels.layout().addWidget(button('下发采集…', self.light_control), 0, 6)
         right.addWidget(self.levels)
         self.file = FileInput()
         self.file.changed.connect(self.input_changed)
@@ -478,6 +484,9 @@ class ProductionWindow(QMainWindow):
             job = {key: task[key] for key in ('device', 'product', 'work_order', 'operator')}
             return self.store.create_task(job, task['template_id'], task['id'], prepared=(values, batch))
         dialog = RevisitPreparation(values, template, generate, self)
+        dialog.form.standard_file.layout().addWidget(button('下发采集…', lambda:
+            self.capture_file(dialog, dialog.form.standard_file, '标准光谱', device=task['device'])))
+        dialog.form.capture_requested.connect(lambda key: self.preparation_capture(dialog.form, key, task['id']))
         dialog.setWindowTitle(f'本台准备 · {self.identity.text()}')
         def prepared():
             if not self._transition and self.task and task['id'] == self.task['id']:
@@ -1003,6 +1012,13 @@ class ProductionWindow(QMainWindow):
             fill = button('填入建议档位' if result.improved else '保持当前档位', apply, primary=True)
             fill.setEnabled(result.improved)
             actions.addWidget(fill)
+            def capture_trial():
+                if self.apply_prediction(result.suggested_levels, context=context):
+                    dialog.accept()
+                    self.light_control()
+            trial = button('下发建议并采集…', capture_trial)
+            trial.setEnabled(result.improved)
+            actions.addWidget(trial)
             layout.addLayout(actions)
             if '小步调优' in self._tools:
                 self._tools['小步调优'].close()
@@ -1215,7 +1231,9 @@ class ProductionWindow(QMainWindow):
                     self.showNormal()
                 self.raise_()
                 self.activateWindow()
+                return True
         dialog.group_requested.connect(navigate)
+        dialog.capture_requested.connect(lambda group: self.light_control() if navigate(group) else None)
         dialog.refresh_requested.connect(self._preview_peak_csv)
         self._show_tool('各路峰高', dialog)
         self._refresh_peaks()
@@ -1336,9 +1354,62 @@ class ProductionWindow(QMainWindow):
             self._show_tool('单组分析', AnalysisDialog(self))
 
     def light_control(self):
+        dialog = self._tools.get('光源控制')
+        if hasattr(dialog, 'form') or getattr(dialog, 'capture_title', ''):
+            if dialog.runner.workers:
+                self.notify('光源正由其他采集操作使用，请待完成后从此处重试。')
+                return
+            dialog.close()
         if not self._transition and not self._raise_tool('光源控制'):
             from qt_light_control import LightControl
             self._show_tool('光源控制', LightControl(self))
+
+    def capture_file(self, owner, field, title, **options):
+        self.capture_for(owner, title, lambda path, _: field.set_value(path),
+                         state=field.value, **options)
+
+    def capture_for(self, owner, title, received, **options):
+        if self._transition:
+            return
+        dialog = self._tools.get('光源控制')
+        if dialog:
+            if dialog.runner.workers:
+                message = '光源正由其他采集操作使用，请待完成后从此处重试。'
+                self.notify(message)
+                if hasattr(owner, 'status'):
+                    owner.status.setText(message)
+                return
+            dialog.close()
+        self.ohsp.cancel()
+        from qt_light_control import LightControl
+        dialog = LightControl(self, title=title, received=received, **options)
+        if isinstance(owner, QDialog):
+            owner.finished.connect(dialog.close)
+        self._show_tool('光源控制', dialog)
+
+    def preparation_capture(self, form, key, task_id=None):
+        if (self._transition or not self.task or task_id and task_id != self.task['id']
+                or self.runner.workers):
+            form.status.setText('请在当前设备准备就绪后采集。')
+            return
+        from qt_calibration_capture import PreparationCapture
+        dialog = self._tools.get('光源控制')
+        if dialog and getattr(dialog, 'form', None) is not form:
+            if dialog.runner.workers:
+                form.status.setText('光源正在执行操作，请稍后再试。')
+                return
+            dialog.close()
+            dialog = None
+        self.ohsp.cancel()
+        if dialog is None:
+            dialog = PreparationCapture(self, form, key)
+            if task_id is not None:
+                form.window().finished.connect(dialog.close)
+            self._show_tool('光源控制', dialog)
+        else:
+            if not dialog.runner.workers:
+                dialog.select(key)
+            self._raise_tool('光源控制')
 
     def batch_analysis(self):
         from qt_batch_compare import BatchComparisonDialog
@@ -1394,6 +1465,11 @@ class ProductionWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.ohsp.cancel()
+        light = self._tools.get('光源控制')
+        if hasattr(light, 'form') and light.runner.busy('标定采集'):
+            light.cancel_capture()
+        if light and light.runner.busy('下发采集'):
+            light.stop_capture.set()
         if not self.flush():
             event.ignore()
             return

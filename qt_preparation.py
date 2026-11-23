@@ -63,6 +63,7 @@ class NewTaskDialog(QDialog):
 class PreparationForm(QWidget):
     generate = Signal(dict)
     changed = Signal()
+    capture_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,6 +95,7 @@ class PreparationForm(QWidget):
         grid.addWidget(label('实测文件'), 0, 1)
         grid.addWidget(label('逐列实际 PWM（有 PWM 表头可留空）'), 0, 2)
         self.calibration = {}
+        self.calibration_buttons = {}
         for row, (key, alias, color, _) in enumerate(DISPLAY_CHANNELS, 1):
             file = FileInput(column=False)
             mapping = QLineEdit()
@@ -102,6 +104,9 @@ class PreparationForm(QWidget):
             grid.addWidget(file, row, 1)
             grid.addWidget(mapping, row, 2)
             self.calibration[key] = file, mapping
+            capture = button('下发采集…', lambda checked=False, k=key: self.capture_requested.emit(k))
+            self.calibration_buttons[key] = capture
+            grid.addWidget(capture, row, 3)
             file.changed.connect(self.notify)
             mapping.textChanged.connect(self.notify)
         grid.setColumnStretch(1, 3)
@@ -117,6 +122,7 @@ class PreparationForm(QWidget):
         anchor_layout.addWidget(self.anchor_file)
         self.levels = LevelInputs(show_suggestions=False)
         anchor_layout.addWidget(self.levels)
+        anchor_layout.addWidget(button('下发基准档位并采集…', lambda: self.capture_requested.emit('anchor')))
         self.confirm = QCheckBox('已核对：这是本台光源匹配标准时的实测与实际档位')
         anchor_layout.addWidget(self.confirm)
         layout.addWidget(anchor_box)

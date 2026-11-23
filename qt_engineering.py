@@ -107,6 +107,11 @@ class AnalysisDialog(QDialog):
         self.standard = FileInput()
         self.sources = FileInput(column=False)
         self.measured = FileInput()
+        if hasattr(parent, 'capture_file'):
+            for field, title, basis in ((self.standard, '标准光谱', False), (self.measured, '混光实测', False),
+                                        (self.sources, '五色基底', True)):
+                field.layout().addWidget(button('下发采集…', lambda checked=False, f=field, t=title, b=basis:
+                    parent.capture_file(self, f, t, basis=b)))
         form = QFormLayout()
         form.addRow('标准光谱', self.standard)
         form.addRow('混光实测', self.measured)

@@ -22,11 +22,17 @@ class BatchComparisonDialog(QDialog):
         self.runner.completed.connect(self.completed)
         layout = QVBoxLayout(self)
         self.reference = FileInput()
+        if hasattr(parent, 'capture_file'):
+            self.reference.layout().addWidget(button('下发采集…', lambda:
+                parent.capture_file(self, self.reference, '参考批次')))
         form = QFormLayout()
         form.addRow('参考批次光谱', self.reference)
         layout.addLayout(form)
         row = QHBoxLayout()
         row.addWidget(button('添加批次…', self.choose))
+        if hasattr(parent, 'capture_for'):
+            row.addWidget(button('下发采集批次…', lambda: parent.capture_for(
+                self, '批次实测', lambda path, _: self.add_paths([path]))))
         self.remove = button('移除所选', self.remove_selected)
         row.addWidget(self.remove)
         row.addStretch()

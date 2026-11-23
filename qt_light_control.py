@@ -1,18 +1,30 @@
 """Modeless LJX bench control, also follows the active production group's draft."""
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QLineEdit
 from serial.tools.list_ports import comports
 
-from production_light import DEFAULT_TABLE, KNOWN_DEVICES, SOFT_ON, STANDBY, connect_light, level_frame, read_table, write_frame
+from production_light import DEFAULT_TABLE, KNOWN_DEVICES, SOFT_ON, STANDBY, LightWriteError, connect_light, level_frame, read_table, write_frame
 from qt_components import ComboBox, LevelInputs, TaskRunner, button, label
 
 
 class LightControl(QDialog):
-    def __init__(self, window):
+    progress = Signal(str)
+
+    def __init__(self, window, *, title='', received=None, initial=(), state=None, basis=False,
+                 locked=(), device=None, close_on_capture=False):
         super().__init__(window)
         self.window = window
-        self.group_mode = window.batch is not None
+        self.group_mode = window.batch is not None and not title
+        self.capture_title = title
+        self.apply_capture = received
+        self.close_on_capture = close_on_capture
+        self.target_state = state
+        self.open_state = state() if state else None
+        self.basis = basis
+        self.stop_capture = Event()
         self.port = None
         self.sn = ''
         self.table = None
@@ -23,6 +35,16 @@ class LightControl(QDialog):
         self.setWindowTitle('光源控制')
         self.resize(560, 290)
         layout = QVBoxLayout(self)
+        self.device_id = QLineEdit(device if device is not None else (window.task or {}).get('device', ''))
+        self.device_id.setPlaceholderText('请输入归档用设备编号')
+        self.device_id.setReadOnly(self.group_mode or hasattr(self, 'form'))
+        id_row = QHBoxLayout()
+        id_row.addWidget(label('设备编号'))
+        id_row.addWidget(self.device_id, 1)
+        options = button('采集设置')
+        options.setMenu(window.ohsp.menu)
+        id_row.addWidget(options)
+        layout.addLayout(id_row)
         row = QHBoxLayout()
         self.ports = ComboBox()
         self.scan = button('刷新串口', self.find_ports)
@@ -39,7 +61,11 @@ class LightControl(QDialog):
         layout.addWidget(self.group_label)
         self.inputs = LevelInputs(show_suggestions=False)
         self.inputs.setVisible(not self.group_mode)
-        self.inputs.set_values((0,) * 5)
+        self.inputs.set_values(initial if title else (0,) * 5)
+        for index in locked:
+            self.inputs.edits[index].setReadOnly(True)
+        if locked:
+            self.inputs.paste.hide()
         layout.addWidget(self.inputs)
         self.preview = label('')
         self.preview.setWordWrap(True)
@@ -51,10 +77,18 @@ class LightControl(QDialog):
         for control in (self.on, self.off, self.send):
             actions.addWidget(control)
         layout.addLayout(actions)
+        self.collect = button('下发并采集' if not basis else '逐路下发并采集五色基底', self.collect_spectrum, primary=True)
+        self.collect.setVisible(not hasattr(self, 'form'))
+        layout.addWidget(self.collect)
+        if title:
+            self.setWindowTitle(f'{title} · 下发采集')
+            self.send.hide()
         self.status = label('')
         self.status.setWordWrap(True)
+        self.progress.connect(self.status.setText)
         layout.addWidget(self.status)
         self.inputs.changed.connect(self.sync)
+        self.device_id.textChanged.connect(self.sync)
         self.find_ports()
 
     def find_ports(self):
@@ -75,7 +109,9 @@ class LightControl(QDialog):
             self.status.setText('串口已断开')
         elif self.ports.currentData() and not self.runner.workers:
             name = self.ports.currentData()
-            expected = self.window.task['device'] if self.window.task else ''
+            expected = self.device_id.text().strip()
+            # A numeric DUT identifier need not be the light source's serial number.
+            expected = expected if expected.upper().startswith('SN') else ''
             self.runner.submit('连接光源', lambda: connect_light(name, expected))
             self.status.setText('正在读取设备 SN…')
         self.sync()
@@ -101,7 +137,7 @@ class LightControl(QDialog):
 
     def settings(self):
         if not self.group_mode:
-            return '独立试调', self.inputs.values()
+            return self.capture_title or '独立试调', self.inputs.values()
         w = self.window
         if not (w.group is not None and w.tuning.isEnabled() and w.levels.isEnabled()
                 and not w._transition and not w.runner.workers and w.tabs.currentIndex() == 0
@@ -119,6 +155,7 @@ class LightControl(QDialog):
         self.select_table.setVisible(bool(self.port and self.sn not in KNOWN_DEVICES))
         self.select_table.setEnabled(not busy)
         self.inputs.setEnabled(not busy)
+        self.device_id.setEnabled(not busy)
         self.on.setEnabled(False)
         self.off.setEnabled(bool(self.port) and not busy)
         self.send.setEnabled(False)
@@ -129,12 +166,51 @@ class LightControl(QDialog):
             self.group_label.setText(f'{group}　{display_levels(values)}' if self.group_mode else group)
             if self.table:
                 frame = level_frame(self.table, values)
-                self.preview.setText(f'待发　{frame.hex(" ").upper()}')
+                if self.basis:
+                    from production_calibration_capture import calibration_steps
+                    steps = calibration_steps('basis', values)
+                    frame = level_frame(self.table, steps[0])
+                self.preview.setText(('首路　' if self.basis else '待发　') + frame.hex(' ').upper())
                 self.send.setEnabled(not busy)
             else:
                 self.preview.clear()
         except ValueError as exc:
             self.preview.setText(str(exc))
+        collecting = self.runner.busy('下发采集')
+        self.collect.setText('停止采集' if collecting else '逐路下发并采集五色基底' if self.basis else '下发并采集')
+        self.collect.setEnabled(collecting or (self.send.isEnabled() and bool(self.sn and self.device_id.text().strip())))
+
+    def collect_spectrum(self):
+        if self.runner.busy('下发采集'):
+            self.stop_capture.set()
+            return
+        if not self.collect.isEnabled() or self.retired:
+            return
+        if self.target_state and self.target_state() != self.open_state:
+            self.status.setText('目标输入已改变，请从需要采集的位置重新打开。')
+            return
+        from production_calibration_capture import acquire
+        from production_ohsp import acquisition_metadata
+        from group_transfer import parse_levels
+        from custom_groups import display_number
+        w = self.window
+        w.ohsp.cancel()
+        title, values = self.settings()
+        levels = parse_levels(values)
+        if self.group_mode:
+            title = f'第{display_number(w.batch, w.group)}组'
+            w.file.set_value('', '')
+        self.capture_revision = w.context_key() if self.group_mode else None
+        self.capture_state = self.target_state() if self.target_state else None
+        self.captured_levels = levels
+        self.stop_capture.clear()
+        device = self.device_id.text().strip()
+        args = (self.port, self.table, w.ohsp.path, w.ohsp.archive_folder(self.sn, device),
+                'basis' if self.basis else 'anchor', levels, self.stop_capture, self.progress.emit)
+        metadata = acquisition_metadata(self.sn, device, levels)
+        pending = w.ohsp.pending
+        self.runner.submit('下发采集', lambda: acquire(*args, title=title, metadata=metadata, pending=pending))
+        self.sync()
 
     def send_levels(self):
         if not self.send.isEnabled():
@@ -146,6 +222,7 @@ class LightControl(QDialog):
     def dispatch(self, action, frame):
         if not self.port or self.runner.workers or self.retired:
             return
+        self.window.ohsp.cancel()
         port = self.port
         # A physical change invalidates the selected pre-adjustment measurement,
         # including when a partial write leaves the device state uncertain.
@@ -161,7 +238,27 @@ class LightControl(QDialog):
         self.sync()
 
     def finished_io(self, action, result, error):
-        if error:
+        if action == '下发采集':
+            if error:
+                if isinstance(error, LightWriteError):
+                    self.disconnect_port()
+                self.status.setText(f'采集未完成：{error}')
+            elif not self.retired and not self.stop_capture.is_set():
+                self.status.setText(f'已保存：{result}')
+                try:
+                    if self.group_mode and self.capture_revision == self.window.context_key() and self.window.ohsp.available():
+                        self.window.file.set_value(result)
+                        self.window.save_measurement()
+                    elif self.apply_capture and (not self.target_state or self.target_state() == self.capture_state):
+                        self.apply_capture(result, self.captured_levels)
+                        if self.close_on_capture:
+                            self.accept()
+                            return
+                        if self.target_state:
+                            self.open_state = self.target_state()
+                except (OSError, ValueError) as exc:
+                    self.status.setText(f'已保存 {result}，回填失败：{exc}')
+        elif error:
             self.disconnect_port()
             self.status.setText(f'{action}失败：{error}')
         elif action == '连接光源':
@@ -176,7 +273,7 @@ class LightControl(QDialog):
             self.status.setText(f'{action} · 串口已写入，请实测确认')
             if (not self.retired and self.capture_context == self.window.context_key()
                     and self.window.ohsp.auto and self.window.ohsp.available()):
-                self.window.ohsp.arm()
+                self.window.ohsp.arm(self.sn)
         self.capture_context = None
         if self.retired:
             self.reject()
@@ -184,6 +281,7 @@ class LightControl(QDialog):
             self.sync()
 
     def done(self, result):
+        self.stop_capture.set()
         if self.runner.workers:
             self.retired = True
             self.setEnabled(False)

@@ -62,6 +62,66 @@ def measurement_file(tmp_path, batch):
     return path
 
 
+def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window, tmp_path, monkeypatch):
+    import sqlite3
+    import struct
+    from datetime import datetime
+    import production_calibration_capture as capture
+    from production_light import read_table, level_frame
+    from production_ohsp import COLUMNS
+    from PySide6.QtWidgets import QPushButton
+
+    task = window.store.create_task(dict(device='PREP'))
+    window.open_task(task['id'])
+    pump(qapp, lambda: not window.runner.workers)
+    form = window.preparation
+    file, mapping = form.calibration['green']
+    mapping.setText('153,390')
+    window.ohsp.path = db_path = tmp_path / 'capture.db'
+    with sqlite3.connect(db_path) as db:
+        db.execute('CREATE TABLE hpcs_test_data (' + ','.join(COLUMNS) + ')')
+    frames = []
+    class Port:
+        def write(self, frame):
+            frames.append(frame)
+            return len(frame)
+        def close(self):
+            pass
+    def single_test(path):
+        stamp = datetime.now()
+        wave = [0.] * 901
+        wave[230] = len(frames)
+        with sqlite3.connect(path) as db:
+            db.execute('INSERT INTO hpcs_test_data VALUES (?,?,?,?,?,?,?,?,?,?,?)', (
+                len(frames), stamp.date().isoformat(), stamp.strftime('%H:%M:%S'), 300, 950,
+                struct.pack('<901f', *wave), 1, 2, 3, None, 4))
+    monkeypatch.setattr(capture, 'start_single_test', single_test)
+    form.calibration_buttons['green'].click()
+    dialog = window._tools['光源控制']
+    dialog.port, dialog.table, dialog.sn = Port(), read_table(), 'SN202501150004'
+    dialog.sync()
+    dialog.send.click()
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert frames == [level_frame(dialog.table, (0, 0, pwm, 0, 0)) for pwm in (153, 390)]
+    assert api.load_calibration_csv(file.value()[0], expected_color='green').column_levels == (153, 390)
+    assert Path(file.value()[0]).parent == window.ohsp.csv_folder() / dialog.sn / 'PREP'
+    assert not form.anchor_file.value()[0]
+    levels = (718, 338, 543, 151, 37)
+    form.levels.set_values(levels)
+    form.confirm.setChecked(True)
+    form.capture_requested.emit('anchor')
+    dialog.send.click()
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert frames[-1] == level_frame(dialog.table, levels)
+    assert Path(form.anchor_file.value()[0]).is_file() and not form.confirm.isChecked()
+    previous = file.value()
+    form.capture_requested.emit('green')
+    dialog.send.click()
+    mapping.setText('153,400')
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert previous == file.value()
+
+
 def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_path):
     import qt_light_control as light
     from types import SimpleNamespace
@@ -88,6 +148,106 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     assert port.closed
 
 
+def test_engineering_capture_uses_target_fields_and_shared_archive(qapp, window, monkeypatch, tmp_path):
+    from datetime import datetime
+    import struct
+    from PySide6.QtWidgets import QPushButton
+    import production_calibration_capture as module
+    from production_light import read_table, level_frame
+    from test_production_light import FakePort
+    sn = 'SN202501150004'
+    root = tmp_path / '实测'
+    root.mkdir()
+    window.ohsp.set_csv_directory(str(root))
+    frames = FakePort(b'')
+    rows = [None]
+    def test(_):
+        stamp = datetime.now()
+        values = [0.] * 901
+        for peak in (400, 455, 525, 600, 630):
+            values[peak-300] = float(len(frames.frames))
+        rows.append(dict(TestDate=stamp.date().isoformat(), TestTime=stamp.strftime('%H:%M:%S'),
+                         Spect1nmData=struct.pack('<901f', *values), WaveStart=300, WaveEnd=950,
+                         Flux=10, CCT=6500, Ra=70, Ri=None, IntegTime=30))
+    monkeypatch.setattr(module, 'start_single_test', test)
+    monkeypatch.setattr(module.ohsp, 'latest', lambda db: rows[-1])
+    window.single_analysis()
+    owner = window._tools['单组分析']
+    table = read_table()
+    levels = (718, 338, 543, 151, 37)
+    def connect(dialog):
+        dialog.port, dialog.table, dialog.sn = frames, table, sn
+        dialog.sync()
+    for field, basis in ((owner.measured, False), (owner.sources, True)):
+        next(b for b in field.findChildren(QPushButton) if b.text() == '下发采集…').click()
+        dialog = window._tools['光源控制']
+        connect(dialog)
+        dialog.inputs.set_values(levels)
+        dialog.collect.click()
+        pump(qapp, lambda: not dialog.runner.workers)
+        path = Path(field.value()[0])
+        assert path.parent == root / sn / 'TEST-001'
+        if basis:
+            assert len(api.load_combined_sources(path)) == 5
+            assert frames.frames[-5:] == [level_frame(table, tuple(v if i == j else 0 for j, v in enumerate(levels)))
+                                          for i in range(5)]
+        else:
+            meta = dict(api.load_single_spectrum(path).metadata)
+            assert meta['光源SN'] == sn and meta['G实际档位'] == '543'
+    assert not window.store.records(window.task['id'])
+    window.light_control()
+    group = window._tools['光源控制']
+    connect(group)
+    window.levels.set_values(levels)
+    group.collect.click()
+    pump(qapp, lambda: not group.runner.workers and not window.runner.workers)
+    record, = window.store.records(window.task['id'])
+    assert record.actual_levels == levels and Path(record.measured.input_file.path).parent == root / sn / 'TEST-001'
+
+
+def test_green_retest_and_batch_capture_route_to_selected_row(qapp, window, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+    from green_tuning_history import Reading
+    from production_light import read_table
+    from test_production_light import FakePort
+    from test_green_peak_tuning import make_mix
+    import numpy as np
+    x, g, a, red = make_mix()
+    path = tmp_path / '新谱.csv'
+    np.savetxt(path, np.stack([x, .95*g+a+red]).T, delimiter=',')
+    monkeypatch.setattr('production_calibration_capture.acquire', lambda *args, **opts: path)
+    source = FakePort(b'')
+    def run(dialog):
+        dialog.port, dialog.table, dialog.sn = source, read_table(), 'SN202511230036'
+        dialog.sync()
+        assert dialog.collect.isEnabled()
+        dialog.collect.click()
+        pump(qapp, lambda: not dialog.runner.workers)
+    window.green_tuning()
+    owner = next(value for key, value in window._tools.items() if isinstance(key, tuple) and key[0] == '逐组调绿峰')
+    old = Reading('旧组', None, 'old', '153', levels=(173, 105, 153, 18, ''))
+    owner.loaded('读取', [old], None)
+    owner.collect_selected.trigger()
+    dlg = window._tools['光源控制']
+    assert dlg.inputs.values() == ('173', '105', '153', '18', '')
+    assert not dlg.device_id.text()
+    dlg.device_id.setText('历史机')
+    dlg.inputs.edits[4].setText('0')
+    dlg.inputs.edits[2].setText('160')
+    run(dlg)
+    assert old.spectrum is not None and old.current == '160'
+    assert '光源控制' not in window._tools
+    owner.collect_selected.trigger()
+    assert all(window._tools['光源控制'].inputs.edits[i].isReadOnly() for i in (0, 1, 3, 4))
+    window.batch_analysis()
+    owner = window._tools['批次对比']
+    next(b for b in owner.findChildren(QPushButton) if b.text() == '下发采集批次…').click()
+    dlg = window._tools['光源控制']
+    dlg.inputs.set_values((173,105,153,18,8))
+    run(dlg)
+    assert owner.table.rowCount() == 1 and owner.table.item(0,3).text() == str(path)
+
+
 @pytest.mark.parametrize('custom_folder', [False, True])
 def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp_path, monkeypatch, custom_folder):
     from datetime import datetime
@@ -95,6 +255,7 @@ def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp
     import struct
     from production_ohsp import COLUMNS
     capture = window.ohsp
+    monkeypatch.setattr('qt_ohsp.QInputDialog.getText', lambda *args: ('SN202501150004', True))
     if custom_folder:
         from PySide6.QtWidgets import QFileDialog
         folder = tmp_path / '实测 CSV'
@@ -128,22 +289,31 @@ def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp
     window.levels.set_values((718, 337, 543, 151, 37))
     assert capture.context is None
     capture.capture.click()
-    pump(qapp, lambda: capture.base_ready)
+    pump(qapp, lambda: not capture.runner.workers)
+    assert not capture.base_ready
     with sqlite3.connect(capture.path) as db:
         stamp = datetime.now()
         db.execute('UPDATE hpcs_test_data SET TestDate=?,TestTime=?',
                    (stamp.strftime('%Y-%m-%d'), stamp.strftime('%H:%M:%S')))
     capture.poll()
+    pump(qapp, lambda: capture.base_ready)
+    assert not window.store.records(window.task['id'])
+    capture.trigger.click()
+    with sqlite3.connect(capture.path) as db:
+        stamp = datetime.now()
+        db.execute('UPDATE hpcs_test_data SET ID=2, TestDate=?, TestTime=?',
+                   (stamp.date().isoformat(), stamp.strftime('%H:%M:%S')))
+    capture.poll()
     pump(qapp, lambda: bool(window.store.records(window.task['id'])) and not window.runner.workers)
-    files = list(capture.csv_folder().glob('*.csv'))
+    files = list((capture.csv_folder() / 'SN202501150004' / 'TEST-001').glob('*.csv'))
     assert len(files) == 1 and 'R9,8' in files[0].read_text(encoding='utf-8-sig')
     record, = window.store.records(window.task['id'])
     assert record.actual_levels == (718, 337, 543, 151, 37) and len(record.measured.wavelengths) == 651
     assert capture.context is None
     if custom_folder:
-        assert Path(record.measured.input_file.path) == folder / files[0].name
+        assert Path(record.measured.input_file.path) == folder / 'SN202501150004' / 'TEST-001' / files[0].name
         capture.reset_directory.trigger()
-        assert capture.csv_folder() == tmp_path / 'OHSP实测' / str(window.task['id'])
+        assert capture.csv_folder() == tmp_path / 'OHSP实测'
         assert files[0].is_file() and window.store.records(window.task['id'])[0].measured.input_file.path == str(files[0])
 
 

@@ -43,6 +43,19 @@ def _require_acquisition(spectrum, role):
             raise ValueError(f'{role}需要真实实测光谱，所选数据标注为“{key}: {value}”。')
 
 
+def check_mixed_levels(spectrum, levels):
+    """Older instrument CSVs lack PWM metadata. Check every known pair when provided."""
+    from calibration_groups import GROUP_CHANNELS
+    metadata = dict(spectrum.metadata)
+    if metadata.get('采集类型') in ('单路标定', '五色基底'):
+        raise ValueError('此列是单路测量，请选择五路同时点亮时的混光实测。')
+    for (_, alias, _, _), actual in zip(GROUP_CHANNELS, levels):
+        recorded = metadata.get(alias + '实际档位')
+        if recorded is not None and actual not in (None, ''):
+            if not str(actual).isdecimal() or int(actual) != int(recorded):
+                raise ValueError(f'{alias} 档位不符：实测文件为 {recorded}，填写的是 {actual}。')
+
+
 def compare_batches(reference_file, entries, mode, alignment_sample):
     """Evaluate every batch on the same samples of the selected reference."""
     if not entries:
@@ -91,6 +104,7 @@ def prepare_batch(values, template=None, *, layout=None):
             _require_acquisition(spectrum, f'{key} 标定')
     measured = load_spectrum(values['anchor'])
     _require_acquisition(measured, '本台匹配基准')
+    check_mixed_levels(measured, values['actual'])
     settings = template['settings'] if template else values['settings']
     method = settings.get('method', opt.FIXED_A)
     frozen_standard = replace(standard, input_file=None) if template else standard
@@ -124,6 +138,7 @@ def prepare_batch(values, template=None, *, layout=None):
 def _read_measurement(values):
     measured = load_spectrum((values['path'], values.get('column', '')))
     _require_acquisition(measured, '采集记录')
+    check_mixed_levels(measured, values['actual'])
     return measured
 
 

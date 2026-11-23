@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from green_peak_tuning import GREEN_BAND, ORANGE_BAND, EQUAL_TOLERANCE, format_peak_ratio, green_advice, measure_peaks, mixed_columns
 from green_tuning_history import Reading, import_history, relink, link_selected
-from production_service import load_spectrum, _require_acquisition
+from production_service import load_spectrum, _require_acquisition, check_mixed_levels
 from qt_components import FileInput, TaskRunner, button, fit_window, label
 from qt_plot import SpectrumPlot
 
@@ -37,7 +37,10 @@ def read_files(paths):
                 name = f'{Path(path).parent.name} / {Path(path).stem}'
                 if count > 1:
                     name += f' · 列{column}'
-                readings.append(Reading(name, spectrum, f'{path} [列{column}]', error=error))
+                meta = dict(spectrum.metadata) if spectrum else {}
+                levels = tuple(meta.get(alias + '实际档位', '') for alias in ('A', 'R', 'G', 'B', 'UV'))
+                readings.append(Reading(name, spectrum, f'{path} [列{column}]', levels[2], error=error,
+                                        levels=levels, device=meta.get('设备编号', '')))
         except (OSError, ValueError) as exc:
             readings.append(Reading(Path(path).stem, None, str(path), error=str(exc)))
     return readings
@@ -52,6 +55,7 @@ class GreenTuningDialog(QDialog):
         self.setWindowTitle('逐组调绿峰')
         fit_window(self, 1040, 730)
         self.rows = []
+        self.workbench = parent
         self.store = store
         self.runner = TaskRunner(self)
         self.runner.completed.connect(self.loaded)
@@ -123,6 +127,13 @@ class GreenTuningDialog(QDialog):
         self.status = label('', role='muted')
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
+        if hasattr(parent, 'capture_for'):
+            collect = button('下发采集')
+            menu = QMenu(collect)
+            menu.addAction('新增一组实测…', self.collect_new)
+            self.collect_selected = menu.addAction('下发并复测选中组…', self.collect_retest)
+            collect.setMenu(menu)
+            footer.addWidget(collect)
         self.export = button('导出表格…', self.export_csv)
         footer.addWidget(self.export)
         footer.addWidget(button('关闭', self.reject))
@@ -223,6 +234,7 @@ class GreenTuningDialog(QDialog):
                         existing.current = row.current
                         existing.name = row.name
                         existing.history_key = row.history_key
+                        existing.levels, existing.device = row.levels, row.device
                         seen.pop(row.source)
                         continue
                 if not row.history_key and any(row.source in (r.original_source, r.source) for r in self.rows):
@@ -285,6 +297,8 @@ class GreenTuningDialog(QDialog):
         self.from_task.setEnabled(idle)
         self.remove.setEnabled(selected and idle)
         self.retest.setEnabled(selected and idle)
+        if hasattr(self, 'collect_selected'):
+            self.collect_selected.setEnabled(selected and idle)
         self.export.setEnabled(bool(self.rows) and idle)
         if not selected or self.rows[index].spectrum is None:
             self.plot.canvas.clear()
@@ -335,9 +349,41 @@ class GreenTuningDialog(QDialog):
         form.addRow(actions)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        self.apply_retest(row, source.value(), level.value())
+
+    def collect_new(self):
+        def receive(path, levels):
+            reading, = read_files([path])
+            if reading.error:
+                raise ValueError(reading.error)
+            reading.levels, reading.current = levels, str(levels[2])
+            reading.device = dict(reading.spectrum.metadata).get('设备编号', '')
+            self.loaded('采集', [reading], None)
+        self.workbench.capture_for(self, '绿峰混光', receive)
+
+    def collect_retest(self):
+        row = self.rows[self.table.currentRow()]
+        levels = list(row.levels or ('',) * 5)
+        levels[2] = row.suggestion if row.suggestion is not None else row.current
+        locked = [i for i in (0, 1, 3, 4) if levels[i] not in (None, '')]
+        def receive(path, actual):
+            if not self.apply_retest(row, (str(path), ''), actual[2]):
+                raise ValueError(self.status.text())
+            row.levels = actual
+            row.device = dict(row.spectrum.metadata).get('设备编号', row.device)
+        def state():
+            i = self.table.currentRow()
+            return (id(self.rows[i]), row.source, row.current) if 0 <= i < len(self.rows) else None
+        self.workbench.capture_for(self, '绿峰复测', receive, initial=levels, locked=locked,
+                                   state=state, device=row.device, close_on_capture=True)
+
+    def apply_retest(self, row, selection, level):
         try:
-            spectrum = load_spectrum(source.value())
+            spectrum = load_spectrum(selection)
             _require_acquisition(spectrum, '复测')
+            levels = list(row.levels or ('',) * 5)
+            levels[2] = level
+            check_mixed_levels(spectrum, levels)
             if row.spectrum is not None and (row.spectrum.input_file == spectrum.input_file and
                     dict(row.spectrum.metadata).get('选择的强度列') == dict(spectrum.metadata).get('选择的强度列')):
                 raise ValueError('请选调档后新采集的光谱')
@@ -348,11 +394,13 @@ class GreenTuningDialog(QDialog):
             return
         row.previous = ((int(row.current), row.spectrum) if row.peaks and row.current.isdecimal()
                         and 0 <= int(row.current) <= 4095 else None)
-        row.current, row.spectrum, row.error = str(level.value()), spectrum, ''
+        row.current, row.spectrum, row.error = str(level), spectrum, ''
+        row.levels = tuple(levels)
         row.missing_file = ()
-        row.source = f'{source.value()[0]} [列{source.value()[1] or 1}]'
+        row.source = f'{selection[0]} [列{selection[1] or 1}]'
         self.recalculate()
         self.status.setText(f'已更新 {row.name} 的实测')
+        return True
 
     def export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, '保存逐组调绿峰结果', '逐组调绿峰.csv', 'CSV (*.csv)')
@@ -365,13 +413,16 @@ class GreenTuningDialog(QDialog):
                             raise ValueError('请另选结果文件名，保留原始实测光谱')
                 with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
                     writer = csv.writer(handle)
-                    writer.writerow((*HEADERS, '绿峰 nm', '橙峰 nm', '等高容差 %', '实测来源', '实测原文件', '强度列号'))
+                    writer.writerow((*HEADERS, '绿峰 nm', '橙峰 nm', '等高容差 %', '实测来源', '实测原文件', '强度列号',
+                                     '设备编号', 'A实际', 'R实际', 'G实际', 'B实际', 'UV实际'))
                     for i, row in enumerate(self.rows):
                         writer.writerow((*(self.table.item(i, j).text() for j in range(len(HEADERS))),
                                          row.peaks.green_nm if row.peaks else '', row.peaks.orange_nm if row.peaks else '',
                                          self.tolerance.value(), row.source,
                                          row.spectrum.input_file.path if row.spectrum and row.spectrum.input_file else '',
-                                         dict(row.spectrum.metadata).get('选择的强度列', '') if row.spectrum else ''))
+                                         dict(row.spectrum.metadata).get('选择的强度列', '') if row.spectrum else '',
+                                         row.device, *(row.levels[:2] or ('', '')), row.current,
+                                         *(row.levels[3:] or ('', ''))))
                 self.status.setText(f'已保存 {path}')
             except (ValueError, OSError) as exc:
                 self.status.setText(str(exc))

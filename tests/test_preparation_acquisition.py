@@ -69,6 +69,15 @@ def test_measured_labels_and_filename_metadata_are_not_simulation_declarations(t
     assert record.actual_levels == ANCHOR
 
 
+@pytest.mark.parametrize('header,reason', [('G实际档位,0', 'G 档位不符'), ('采集类型,五色基底', '单路测量')])
+def test_wrong_capture_cannot_be_saved_or_used_as_anchor(tmp_path, base, header, reason):
+    path = csv_file(tmp_path, base, header + '\n波长(nm),mW/nm')
+    with pytest.raises(ValueError, match=reason):
+        service.compare_measurement(base, 3, dict(path=path, actual=ANCHOR))
+    with pytest.raises(ValueError, match=reason):
+        service.prepare_batch(preparation(base, (path, ''), (path, '')))
+
+
 def test_explicit_simulated_calibration_rejected(tmp_path, base):
     anchor = (write_spectrum(tmp_path / 'anchor.csv', base.anchor_measured), '')
     values = preparation(base, anchor, anchor)

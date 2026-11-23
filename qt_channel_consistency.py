@@ -19,6 +19,7 @@ def format_deviation(percent):
 
 class ChannelConsistencyDialog(QDialog):
     group_requested = Signal(int)
+    capture_requested = Signal(int)
     refresh_requested = Signal()
 
     def __init__(self, data, parent=None):
@@ -66,6 +67,8 @@ class ChannelConsistencyDialog(QDialog):
         bar.addStretch()
         bar.addWidget(button('关闭', self.reject))
         bar.addWidget(self.open_group)
+        self.collect = button('下发采集选中组…', lambda: self.capture_requested.emit(self.selected_group))
+        bar.addWidget(self.collect)
         layout.addLayout(bar)
         self.mode.currentIndexChanged.connect(self.populate)
         self.numeric_only.toggled.connect(self.calculate)
@@ -148,6 +151,8 @@ class ChannelConsistencyDialog(QDialog):
         row, col = self.table.currentRow(), self.table.currentColumn()
         self.selected_group = self.ids[row] if row >= 0 else None
         self.open_group.setEnabled(self.selected_group is not None)
+        self.collect.setVisible(self.mixed)
+        self.collect.setEnabled(self.selected_group is not None)
         if row < 0 or col < 0:
             self.plot.canvas.clear()
             self.detail.clear()

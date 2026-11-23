@@ -23,6 +23,8 @@ class Reading:
     original_source: str = ''
     history_key: tuple = ()
     missing_file: tuple = ()
+    levels: tuple = ()
+    device: str = ''
 
     def __post_init__(self):
         self.original_source = self.source
@@ -34,6 +36,7 @@ def _backup(path):
     latest = {(r.batch_id, r.group_number): r for r in state['records']}
     rows = []
     for index, batch in enumerate(state['batches'], 1):
+        job = (state.get('production') or {}).get('jobs', {}).get(batch.identity, {})
         for group in group_ids(batch):
             record = latest.get((batch.identity, group))
             if record is not None:
@@ -47,7 +50,8 @@ def _backup(path):
             if len(state['batches']) > 1:
                 name = f'批次{index} / {name}'
             rows.append(Reading(name, spectrum, f'{path.name} · {name}', str(actual[2]),
-                                history_key=(str(path), batch.identity, group)))
+                                history_key=(str(path), batch.identity, group), levels=tuple(actual),
+                                device=job.get('device', '')))
     return rows
 
 
@@ -68,7 +72,7 @@ def task_readings(store, task_id):
         name = f'{task["device"]} · 第{task["run_number"]}轮 / 第{display_number(batch, group)}组'
         source = spectrum.input_file.path if spectrum.input_file else spectrum.name
         rows.append(Reading(name, spectrum, source, str(actual[2]) if actual[2] is not None else '',
-                            history_key=(task_id, group, token)))
+                            history_key=(task_id, group, token), levels=tuple(actual), device=task['device']))
     return rows
 
 
@@ -160,7 +164,9 @@ def import_history(path):
                 raw = re.sub(r'^第\d+组 · ', '', raw)
         if actual and (not actual.isascii() or not actual.isdecimal() or int(actual) > 4095):
             raise ValueError(f'{name} 的实际 G 无效，请核对记录')
-        row = Reading(name, None, raw, actual, history_key=(str(path), i),
+        levels = tuple(record.get(alias + '实际', '') for alias in ('A', 'R', 'G', 'B', 'UV'))
+        row = Reading(name, None, raw, actual, history_key=(str(path), i), levels=levels,
+                      device=record.get('设备编号', ''),
                       missing_file=(raw, col, path))
         rows.append(_load_row(row))
     return rows

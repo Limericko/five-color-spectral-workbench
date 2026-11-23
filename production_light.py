@@ -46,9 +46,17 @@ def level_frame(table, levels):
     return bytes.fromhex('FE01' + ''.join(words) + '55EF0D0A')
 
 
+class LightWriteError(OSError):
+    """The light's state after this serial command is uncertain."""
+
+
 def write_frame(port, frame):
-    if port.write(frame) != len(frame):
-        raise OSError('串口只写入了部分命令，请核实光源状态后重新连接。')
+    try:
+        written = port.write(frame)
+    except OSError as exc:
+        raise LightWriteError(str(exc)) from exc
+    if written != len(frame):
+        raise LightWriteError('串口只写入了部分命令，请核实光源状态后重新连接。')
 
 
 def connect_light(name, expected=''):

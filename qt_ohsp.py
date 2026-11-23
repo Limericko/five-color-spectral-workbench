@@ -6,7 +6,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMenu, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMenu, QWidget, QInputDialog
 
 import production_ohsp as ohsp
 from custom_groups import display_number
@@ -24,6 +24,7 @@ class OhspCapture(QWidget):
         self.timer.timeout.connect(self.poll)
         self.generation = 0
         self.context = None
+        self.pending = ohsp.PendingTests()
         self.path = Path(window.store.preference('ohsp_path') or ohsp.DEFAULT_DB)
         self.csv_directory = window.store.preference('ohsp_csv_directory', '')
         self.auto = bool(window.store.preference('ohsp_auto', True))
@@ -39,6 +40,7 @@ class OhspCapture(QWidget):
         row.addWidget(self.status, 1)
         options = button('采集设置')
         menu = QMenu(options)
+        self.menu = menu
         option = menu.addAction('下发档位后等候新测量')
         option.setCheckable(True)
         option.setChecked(self.auto)
@@ -52,12 +54,10 @@ class OhspCapture(QWidget):
         row.addWidget(options)
 
     def csv_folder(self):
-        if self.csv_directory:
-            return Path(self.csv_directory)
-        folder = self.window.store.path.parent / 'OHSP实测'
-        if self.window.task:
-            folder /= str(self.window.task['id'])
-        return folder
+        return Path(self.csv_directory) if self.csv_directory else self.window.store.path.parent / 'OHSP实测'
+
+    def archive_folder(self, sn, device):
+        return self.csv_folder() / ohsp.archive_component(sn) / ohsp.archive_component(device)
 
     def choose_csv_directory(self):
         folder = self.csv_folder()
@@ -74,10 +74,12 @@ class OhspCapture(QWidget):
             self.window.store.set_preference('ohsp_csv_directory', selected)
         except (OSError, sqlite3.Error) as exc:
             self.status.setText(f'保存目录设置失败：{exc}')
+            self.window.notify(self.status.text())
             return
         self.csv_directory = selected
         self.reset_directory.setEnabled(bool(selected))
         self.status.setText(f'CSV 保存目录：{self.csv_folder()}')
+        self.window.notify(self.status.text())
 
     def set_auto(self, enabled):
         self.auto = enabled
@@ -108,16 +110,35 @@ class OhspCapture(QWidget):
 
     def available(self):
         w = self.window
-        return (w.group is not None and w.batch and not w._transition and w.tabs.currentIndex() == 0
+        light = w._tools.get('光源控制')
+        return (not hasattr(light, 'form') and (not light or not light.runner.workers) and
+                w.group is not None and w.batch and not w._transition and w.tabs.currentIndex() == 0
                 and w.production.currentWidget() is w.tuning and w.tuning.isEnabled()
                 and w.levels.isEnabled() and not w.levels.invalid_reason()
                 and not w.runner.busy('保存实测'))
 
-    def arm(self):
+    def arm(self, sn=''):
         self.cancel()
         if not self.available():
             self.status.setText('请先选组并填好五路实际档位。')
             return
+        light = self.window._tools.get('光源控制')
+        context = self.window.context_key()
+        sn = sn or getattr(light, 'sn', '')
+        device = self.window.task['device']
+        if not sn:
+            sn, ok = QInputDialog.getText(self, '本次实测归档', '光源 SN（见光源铭牌）')
+            if not ok or not sn.strip():
+                self.status.setText('采集未启动，请填写光源 SN 或连接光源读取。')
+                return
+            if self.window.context_key() != context or not self.available():
+                self.status.setText('设备或档位已改变，请重新开始采集。')
+                return
+        sn = sn.strip().upper()
+        if len(sn) == 12 and sn.isascii() and sn.isdigit():
+            sn = 'SN' + sn
+        self.folder = self.archive_folder(sn, device)
+        self.metadata = ohsp.acquisition_metadata(sn, device, self.window.levels.values())
         self.window.file.set_value('', '')
         self.context = self.window.context_key()
         self.base_ready = False
@@ -135,10 +156,16 @@ class OhspCapture(QWidget):
             return
         try:
             from production_ohsp_menu import start_single_test
+            baseline = ohsp.latest(self.path)
+            started = datetime.now()
             start_single_test(self.path)
+            self.generation += 1  # Ignore a poll queued before the button was pressed.
+            self.deadline = monotonic() + 120
+            self.baseline, self.started = baseline, started
+            self.pending.started(self.path, self.baseline, self.started)
             self.trigger.hide()
             self.status.setText('已请求 OHSP 单测，正在等候新谱…')
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             self.status.setText(str(exc))
 
     def poll(self):
@@ -169,6 +196,10 @@ class OhspCapture(QWidget):
                 raise ValueError(f'无法读取 {self.path.name}，请在“采集设置”选择 OHSP 临时库。{error}')
             if row is False:
                 return
+            if not self.pending.settled(self.path, row):
+                if not self.base_ready:
+                    self.status.setText('正在排除上次单测。若已中止，请在 OHSP 手动单测一次。')
+                return
             if not self.base_ready:
                 self.baseline = row
                 self.base_ready = True
@@ -178,7 +209,7 @@ class OhspCapture(QWidget):
             if not ohsp.fresh(row, self.baseline, self.started):
                 return
             w = self.window
-            path = ohsp.export_csv(row, self.csv_folder(), display_number(w.batch, w.group))
+            path = ohsp.export_csv(row, self.folder, display_number(w.batch, w.group), metadata=self.metadata)
             self.cancel()
             w.file.set_value(path, '')
             self.status.setText(f'收到 {row["TestTime"]} 实测')

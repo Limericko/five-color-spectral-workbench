@@ -13,7 +13,7 @@ import sys
 from package_integrity import write_distribution
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2026.11.23.9-RC21'
+VERSION = '2026.11.23.12-RC24'
 
 
 def run(command, log, env, **kwargs):
@@ -21,6 +21,22 @@ def run(command, log, env, **kwargs):
     log.flush()
     if result.returncode:
         raise RuntimeError(f'命令失败（{result.returncode}），见 {log.name}')
+
+
+def validate_report(root, name):
+    modules = {p.stem for p in (ROOT / 'tests').glob('test_*.py')
+               if (p.name == 'test_qt_production.py') == (name == 'qt.xml')}
+    tested = set()
+    for suite in root.iter('testsuite'):
+        cases = suite.findall('testcase')
+        if (not cases or len(cases) != int(suite.attrib['tests'])
+                or any(int(suite.attrib[k]) for k in ('failures', 'errors', 'skipped'))
+                or any(suite.find('testcase/' + k) is not None for k in ('skipped', 'error', 'failure'))):
+            raise RuntimeError(f'{name} 包含未通过的测试或测试数量不符。')
+        for case in cases:
+            tested.update(part for part in case.attrib['classname'].split('.') if part in modules)
+    if not modules or tested != modules:
+        raise RuntimeError(f'{name} 未覆盖测试模块：{sorted(modules - tested)}')
 
 
 def main():
@@ -51,8 +67,7 @@ def main():
                                   str(windows / 'System32/WindowsPowerShell/v1.0'), str(windows)))
     inputs = sorted(ROOT.glob('*.py')) + sorted(ROOT.glob('*.spec')) + sorted(ROOT.glob('*.lock'))
     inputs += sorted((ROOT / 'tests').glob('*.py'))
-    inputs.append(ROOT / 'data/production.ico')
-    inputs.append(ROOT / 'data/ljx_manual_4096.csv')
+    inputs.extend(sorted(path for path in (ROOT / 'data').rglob('*') if path.is_file()))
     hashes = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     with (release / 'build.log').open('w', encoding='utf-8') as log:
         if args.verified_tests:
@@ -60,9 +75,7 @@ def main():
             for name in ('regression.xml', 'qt.xml'):
                 source = args.verified_tests.parent / name
                 root = ET.parse(source).getroot()
-                if any(int(s.attrib.get('failures', 0)) or int(s.attrib.get('errors', 0))
-                       for s in root.iter('testsuite')):
-                    raise RuntimeError('测试报告包含失败。')
+                validate_report(root, name)
                 shutil.copy2(source, release / name)
             recorded = json.loads((args.verified_tests.parent / 'tests_source.json').read_text(encoding='utf-8'))
             if recorded != hashes:
@@ -88,6 +101,8 @@ def main():
             ET.ElementTree(combined).write(release / 'regression.xml', encoding='utf-8', xml_declaration=True)
             run([sys.executable, '-B', '-m', 'pytest', 'tests/test_qt_production.py', '-q',
                  '-p', 'no:cacheprovider', '--junitxml', str(release / 'qt.xml')], log, env)
+            for name in ('regression.xml', 'qt.xml'):
+                validate_report(ET.parse(release / name).getroot(), name)
         (release / 'tests_source.json').write_text(json.dumps(hashes, ensure_ascii=False, indent=2), encoding='utf-8')
         run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--distpath', str(release),
              '--workpath', str(release / '_build'), 'production_workbench.spec'], log, env)
