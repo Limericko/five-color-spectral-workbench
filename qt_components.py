@@ -19,7 +19,7 @@ STYLE = """
 QWidget { font-family: 'Microsoft YaHei UI'; font-size: 13px; color: #243b40; }
 QMainWindow, QDialog { background: #f3f5f5; }
 QLabel#title { font-size: 20px; font-weight: 600; }
-QLabel#muted { color: #60777c; }
+QLabel#muted { color: #52696e; }
 QLabel#error { color: #a73729; }
 QLabel#status { padding: 7px 10px; background: #e8efee; border-radius: 4px; }
 QPushButton { background: #ffffff; border: 1px solid #acbcbe; border-radius: 4px;
@@ -79,6 +79,14 @@ def label(text='', *, role=None):
         widget.setObjectName(role)
     widget.setTextFormat(Qt.TextFormat.PlainText)
     return widget
+
+
+def highlight_button(widget, active):
+    if widget.property('primary') != active:
+        widget.setProperty('primary', active)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
 
 
 def fit_window(widget, width, height):
@@ -271,8 +279,11 @@ class FileInput(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.path = QLineEdit()
         self.path.setPlaceholderText('选择或拖入 CSV 文件')
+        self.path.setAccessibleName('光谱文件路径')
+        self.path.textChanged.connect(self.path.setToolTip)
         self.path.textChanged.connect(self.changed)
         self.column = QLineEdit()
+        self.column.setAccessibleName('强度列号')
         self.column.setPlaceholderText('列号')
         self.column.setToolTip('强度列号从1开始；多列文件须明确选择。')
         self.column.setValidator(QIntValidator(1, 999, self))
@@ -291,8 +302,7 @@ class FileInput(QWidget):
         if dialog.exec() and dialog.selectedFiles():
             path = dialog.selectedFiles()[0]
             FileInput.directory = str(Path(path).parent)
-            self.path.setText(path)
-            self.column.clear()
+            self.set_value(path)
             try:
                 stamp = datetime.fromtimestamp(Path(path).stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
                 self.path.setToolTip(f'{path}\n文件修改时间：{stamp}')
@@ -307,6 +317,7 @@ class FileInput(QWidget):
         with QSignalBlocker(self.path), QSignalBlocker(self.column):
             self.path.setText(str(path))
             self.column.setText(str(column))
+        self.path.setToolTip(self.path.text())
         if previous != self.value():
             self.changed.emit()
 
@@ -318,8 +329,7 @@ class FileInput(QWidget):
     def dropEvent(self, event):
         urls = event.mimeData().urls()
         if len(urls) == 1 and urls[0].isLocalFile():
-            self.path.setText(urls[0].toLocalFile())
-            self.column.clear()
+            self.set_value(urls[0].toLocalFile())
             event.acceptProposedAction()
 
 
@@ -366,16 +376,24 @@ class LevelInputs(QWidget):
         grid.addWidget(self.fill_suggestions, 1, 6)
         self.fill_suggestions.hide()
         self.error = label('', role='error')
+        self.error.setWordWrap(True)
+        self.error.hide()
+        self.changed.connect(self.clear_error)
         grid.addWidget(self.error, 3, 1, 1, 6)
+
+    def clear_error(self):
+        self.error.clear()
+        self.error.hide()
 
     def paste_levels(self):
         from production_workflow import parse_level_paste
         try:
             values = parse_level_paste(QApplication.clipboard().text())
             self.set_values(values)
-            self.error.clear()
+            self.clear_error()
         except ValueError as exc:
             self.error.setText(str(exc))
+            self.error.show()
 
     def values(self):
         return tuple(edit.text().strip() for edit in self.edits)
@@ -385,6 +403,7 @@ class LevelInputs(QWidget):
         values = tuple(values or ())
         if len(values) > 5:
             raise ValueError('只能填写五路档位。')
+        self.clear_error()
         for edit, value in zip(self.edits, values + ('',) * (5-len(values))):
             with QSignalBlocker(edit):
                 edit.setText('' if value is None else str(value))

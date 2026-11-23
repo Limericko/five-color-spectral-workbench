@@ -134,6 +134,7 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     dlg = window._tools['光源控制']
     dlg.link.click()
     pump(qapp, lambda: not dlg.runner.workers)
+    assert window.store.preference('light_port') == port.port
     window.levels.set_values((718, 527, 543, 151, 37))
     assert not dlg.send.isEnabled() and 'R 527档' in dlg.preview.text()
     window.levels.set_values((718, 338, 543, 151, 37))
@@ -553,18 +554,52 @@ def test_predictions_never_fill_actuals_and_draft_survives_navigation(window, qa
 
 def test_save_then_separate_confirm_and_double_activation_does_not_skip(window, qapp, tmp_path):
     w = window
+    w.levels.set_values(w.batch.anchor_levels)
+    assert w.group_capture.property('primary')
     fill(w, measurement_file(tmp_path, w.batch))
+    assert w.save_button.property('primary')
     w.save_measurement()
     pump(qapp, lambda: not w.runner.workers)
     assert len(w.store.records(w.task['id'], 1)) == 1
     assert not w.store.job(w.task['id'])['finals']
     assert '100.00%' in w.metrics.text()
     pump(qapp, lambda: w.confirm_button.isEnabled())
+    assert w.confirm_button.property('primary') and not w.save_button.property('primary')
     w.confirm_next()
     assert w.group == 2
     assert not w.confirm_button.isEnabled()
     w.confirm_next()
     assert set(w.store.job(w.task['id'])['finals']) == {'1'}
+
+
+def test_history_keeps_device_after_reload_and_clears_filtered_actions(window, qapp):
+    w = window
+    w.tabs.setCurrentWidget(w.history)
+    page = w.history
+    page.table.selectRow(0)
+    identity = page.selected()
+    w.store.create_task(dict(device='SECOND'))
+    page.refresh()
+    assert identity == w.task['id'] == page.selected()
+    assert all(b.isEnabled() for b in page.record_actions)
+    page.search.setText('SECOND')
+    assert not any(b.isEnabled() for b in page.record_actions)
+    pump(qapp, lambda: not page.debounce.isActive())
+    assert len(page.model.rows) == 1 and page.selected() is None
+    assert not any(b.isEnabled() for b in page.record_actions)
+
+
+def test_publish_requires_selected_draft(window):
+    from production_service import template_for
+    template = window.store.save_template_draft('测试模板', template_for(window.batch))
+    page = window.engineering
+    window.tabs.setCurrentWidget(page)
+    assert not page.publish_button.isEnabled()
+    page.table.selectRow(0)
+    assert page.publish_button.isEnabled()
+    page.publish_button.click()
+    assert window.store.templates()[0]['id'] == template
+    assert not page.publish_button.isEnabled()
 
 
 def test_import_eleven_in_production_then_retest(window, qapp, tmp_path, monkeypatch):
@@ -1129,7 +1164,8 @@ def test_plot_box_zoom_lock_toggle_and_legend_reuse(window, qapp):
     w.load_group(3)
     canvas = w.plot.canvas
     canvas.draw()
-    canvas.set_mode('box')
+    w.plot.mode.setCurrentIndex(1)
+    assert '拖框放大' in w.plot.position.text()
     p1 = canvas.axis.transData.transform((450, .1))
     p2 = canvas.axis.transData.transform((600, .2))
     canvas._press(mouse_event(canvas, *p1))

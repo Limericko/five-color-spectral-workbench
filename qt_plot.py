@@ -407,6 +407,7 @@ class SpectrumPlot(QWidget):
         self.visibility.setMenu(QMenu(self.visibility))
         self.visibility.setEnabled(False)
         self.lock = QCheckBox('锁定视图')
+        self.lock.setToolTip('切换光谱时保留当前坐标范围')
         self.focus = QCheckBox('专注看图')
         actions.addWidget(self.visibility)
         actions.addWidget(self.lock)
@@ -425,14 +426,12 @@ class SpectrumPlot(QWidget):
             ('平移', 'pan', '拖动图形平移；Shift只移动横轴，Ctrl只移动纵轴'),
             ('框选', 'box', '拖出矩形放大；Esc取消')),
             '图形操作')
-        self.mode.currentIndexChanged.connect(lambda: self.canvas.set_mode(self.mode.currentData()))
         tools.addWidget(self.mode)
         self.axes = ChoiceButtons((
             ('双轴', 'both', '滚轮同时缩放横轴和纵轴'),
             ('横轴', 'x', '只缩放或移动横轴'),
             ('纵轴', 'y', '只缩放或移动纵轴')),
             '缩放方向')
-        self.axes.currentIndexChanged.connect(lambda: setattr(self.canvas, 'zoom_axis', self.axes.currentData()))
         tools.addWidget(self.axes)
         self.back = button('后退', lambda: self.canvas.navigate(-1))
         self.forward = button('前进', lambda: self.canvas.navigate(1))
@@ -452,10 +451,22 @@ class SpectrumPlot(QWidget):
         tools.addWidget(navigation)
         layout.addWidget(self.tools)
         layout.addWidget(self.canvas, 1)
-        self.position = label('滚轮缩放 · 拖动平移 · 双击复位', role='muted')
+        self.position = label('', role='muted')
         layout.addWidget(self.position)
-        self.canvas.coordinates.connect(lambda text: self.position.setText(
-            text or '滚轮缩放 · 拖动平移 · 双击复位'))
+        self.mode.currentIndexChanged.connect(self.update_navigation)
+        self.axes.currentIndexChanged.connect(self.update_navigation)
+        self.canvas.coordinates.connect(self.update_position)
+        self.update_navigation()
+
+    def update_navigation(self):
+        self.canvas.set_mode(self.mode.currentData())
+        self.canvas.zoom_axis = self.axes.currentData()
+        self.update_position('')
+
+    def update_position(self, coordinates):
+        gesture = '拖动平移' if self.canvas.navigation_mode == 'pan' else '拖框放大'
+        axis = {'both': '双轴', 'x': '横轴', 'y': '纵轴'}[self.canvas.zoom_axis]
+        self.position.setText(coordinates or f'{axis} · 滚轮缩放 · {gesture} · 双击复位')
 
     def update_curve_menu(self):
         menu = self.visibility.menu()

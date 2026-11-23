@@ -1,5 +1,6 @@
 """Modeless LJX bench control, also follows the active production group's draft."""
 from pathlib import Path
+import sqlite3
 from threading import Event
 
 from PySide6.QtCore import Signal
@@ -7,7 +8,7 @@ from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QL
 from serial.tools.list_ports import comports
 
 from production_light import DEFAULT_TABLE, KNOWN_DEVICES, SOFT_ON, STANDBY, LightWriteError, connect_light, level_frame, read_table, write_frame
-from qt_components import ComboBox, LevelInputs, TaskRunner, button, label
+from qt_components import ComboBox, LevelInputs, TaskRunner, button, highlight_button, label
 
 
 class LightControl(QDialog):
@@ -47,6 +48,8 @@ class LightControl(QDialog):
         layout.addLayout(id_row)
         row = QHBoxLayout()
         self.ports = ComboBox()
+        self.ports.setAccessibleName('光源串口')
+        self.ports.setPlaceholderText('选择光源串口')
         self.scan = button('刷新串口', self.find_ports)
         self.link = button('连接并读 SN', self.toggle_port)
         row.addWidget(self.ports, 1)
@@ -89,18 +92,20 @@ class LightControl(QDialog):
         layout.addWidget(self.status)
         self.inputs.changed.connect(self.sync)
         self.device_id.textChanged.connect(self.sync)
+        self.ports.currentIndexChanged.connect(self.sync)
         self.find_ports()
 
     def find_ports(self):
-        previous = self.ports.currentData()
+        previous = self.ports.currentData() or self.window.store.preference('light_port', '')
         self.ports.clear()
         for info in sorted(comports()):
             self.ports.addItem(f'{info.device} · {info.description}', info.device)
         idx = self.ports.findData(previous)
-        if idx >= 0:
-            self.ports.setCurrentIndex(idx)
+        self.ports.setCurrentIndex(idx if idx >= 0 or self.ports.count() != 1 else 0)
         if not self.ports.count():
             self.status.setText('未找到串口。插入光源串口适配器后点击“刷新串口”。')
+        else:
+            self.status.clear()
         self.sync()
 
     def toggle_port(self):
@@ -152,7 +157,7 @@ class LightControl(QDialog):
         self.link.setEnabled(not busy and bool(self.port or self.ports.currentData()))
         self.ports.setEnabled(not self.port and not busy)
         self.scan.setEnabled(not self.port and not busy)
-        self.select_table.setVisible(bool(self.port and self.sn not in KNOWN_DEVICES))
+        self.select_table.setVisible(bool(self.port and (self.sn not in KNOWN_DEVICES or not self.table)))
         self.select_table.setEnabled(not busy)
         self.inputs.setEnabled(not busy)
         self.device_id.setEnabled(not busy)
@@ -179,6 +184,19 @@ class LightControl(QDialog):
         collecting = self.runner.busy('下发采集')
         self.collect.setText('停止采集' if collecting else '逐路下发并采集五色基底' if self.basis else '下发并采集')
         self.collect.setEnabled(collecting or (self.send.isEnabled() and bool(self.sn and self.device_id.text().strip())))
+        primary = self.next_action()
+        for action in (self.scan, self.link, self.select_table, self.collect, self.send):
+            highlight_button(action, action is primary)
+
+    def next_action(self):
+        if not self.port:
+            return self.link if self.link.isEnabled() else self.scan if not self.ports.count() else None
+        if not self.table:
+            return self.select_table
+        if not self.collect.isHidden() and self.collect.isEnabled():
+            return self.collect
+        if not self.send.isHidden() and self.send.isEnabled():
+            return self.send
 
     def collect_spectrum(self):
         if self.runner.busy('下发采集'):
@@ -269,6 +287,10 @@ class LightControl(QDialog):
                 self.status.setText('已读取 SN' if self.table else '请为此 SN 选择厂家手动命令表。')
             except (OSError, ValueError) as exc:
                 self.status.setText(str(exc))
+            try:
+                self.window.store.set_preference('light_port', self.port.port)
+            except (OSError, sqlite3.Error) as exc:
+                self.status.setText(f'串口已连接，未能记住端口：{exc}')
         else:
             self.status.setText(f'{action} · 串口已写入，请实测确认')
             if (not self.retired and self.capture_context == self.window.context_key()

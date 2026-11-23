@@ -73,7 +73,7 @@ class PreparationForm(QWidget):
         self._layout = ()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(4, 4, 4, 4)
-        scroll = QScrollArea()
+        self.scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -99,6 +99,8 @@ class PreparationForm(QWidget):
         for row, (key, alias, color, _) in enumerate(DISPLAY_CHANNELS, 1):
             file = FileInput(column=False)
             mapping = QLineEdit()
+            file.path.setAccessibleName(f'{alias} {color}标定文件')
+            mapping.setAccessibleName(f'{alias} {color}逐列实际 PWM')
             mapping.setPlaceholderText('例如 173,500,718,…')
             grid.addWidget(label(f'{alias} {color}'), row, 0)
             grid.addWidget(file, row, 1)
@@ -247,9 +249,15 @@ class PreparationForm(QWidget):
         reason = self.levels.invalid_reason()
         if reason:
             self.status.setText(reason)
+            target = next(edit for edit in self.levels.findChildren(QLineEdit)
+                          if not edit.hasAcceptableInput())
+            target.setFocus()
+            self.scroll.ensureWidgetVisible(target)
             return
         if not self.confirm.isChecked():
             self.status.setText('请先核对并勾选本台匹配基准。')
+            self.confirm.setFocus()
+            self.scroll.ensureWidgetVisible(self.confirm)
             return
         self.generate.emit(self.values())
 

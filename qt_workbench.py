@@ -3,16 +3,16 @@ from datetime import datetime
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import Qt, QTimer, QUrl, QPropertyAnimation
+from PySide6.QtCore import Qt, QEvent, QTimer, QUrl, QPropertyAnimation
 from PySide6.QtGui import QDesktopServices, QCloseEvent, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QStackedWidget,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QTabWidget, QStackedWidget,
     QSplitter, QScrollArea, QCheckBox, QDialog, QDialogButtonBox, QMenu, QDoubleSpinBox,
     QMessageBox, QFileDialog, QInputDialog, QApplication, QPlainTextEdit, QGraphicsOpacityEffect,
 )
 
 from qt_components import (
-    label, button, FileInput, LevelInputs, TaskRunner, ComboBox as QComboBox, fit_window,
+    label, button, highlight_button, FileInput, LevelInputs, TaskRunner, ComboBox as QComboBox, fit_window,
 )
 from qt_plot import SpectrumPlot
 from qt_models import SummaryModel, table
@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.23.12 RC24'
+VERSION = '2026.11.24.1 RC25'
 
 
 def display_levels(values):
@@ -74,7 +74,9 @@ class ProductionWindow(QMainWindow):
         top.addWidget(self.identity, 1)
         self.bench_light = button('光源串口试调…', self.light_control)
         top.addWidget(self.bench_light)
-        top.addWidget(button('开始一台', self.new_task))
+        self.new_device = button('开始一台', self.new_task)
+        self.new_device.hide()
+        top.addWidget(self.new_device)
         self.tabs = QTabWidget()
         self.production = QStackedWidget()
         self.welcome = QWidget()
@@ -123,6 +125,7 @@ class ProductionWindow(QMainWindow):
         self.tabs.addTab(self.history, '历史记录')
         self.tabs.addTab(self.engineering, '模板与工程')
         self.tabs.currentChanged.connect(self.page_changed)
+        self.production.currentChanged.connect(self.update_new_device)
         root.addLayout(top)
         root.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
@@ -227,15 +230,18 @@ class ProductionWindow(QMainWindow):
         self.levels.fill_suggestions.show()
         self.levels.fill_requested.connect(self.fill_prediction)
         self.levels.changed.connect(self.input_changed)
-        self.levels.layout().addWidget(button('下发采集…', self.light_control), 0, 6)
+        self.group_capture = button('下发采集…', self.light_control)
+        self.levels.layout().addWidget(self.group_capture, 0, 6)
         right.addWidget(self.levels)
         self.file = FileInput()
         self.file.changed.connect(self.input_changed)
-        right.addWidget(self.file)
         from qt_ohsp import OhspCapture
         self.ohsp = OhspCapture(self)
         self.ohsp.runner.completed.connect(self._tool_work_finished)
-        right.addWidget(self.ohsp)
+        self.source_row = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self.source_row.addWidget(self.file, 3)
+        self.source_row.addWidget(self.ohsp, 2)
+        right.addLayout(self.source_row)
         self.hint = label('', role='muted')
         self.hint.setWordWrap(True)
         right.addWidget(self.hint)
@@ -259,6 +265,8 @@ class ProductionWindow(QMainWindow):
         self.splitter.addWidget(scroll)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([275, 980])
+        self.tuning_viewport = scroll.viewport()
+        self.tuning_viewport.installEventFilter(self)
         layout.addWidget(self.splitter, 1)
         actions = QHBoxLayout()
         self.refine_button = button('小步调优建议')
@@ -274,6 +282,7 @@ class ProductionWindow(QMainWindow):
         self.group_status.setWordWrap(True)
         actions.addWidget(self.group_status, 1)
         self.save_button = button('保存并比较', self.save_measurement, primary=True)
+        self.save_button.setToolTip('保存本次实测并比较（Ctrl+S）')
         self.confirm_button = button('确认并下一组', self.confirm_next)
         actions.addWidget(self.save_button)
         actions.addWidget(self.confirm_button)
@@ -295,6 +304,12 @@ class ProductionWindow(QMainWindow):
         self.hint.setVisible(not focused and bool(self.hint.text()))
         self.saved_actual.setVisible(bool(self._dirty and self.saved_actual.text()) and not focused)
         self.group_table.setVisible(not focused and self.width() >= 1040)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is getattr(self, 'tuning_viewport', None):
+            self.source_row.setDirection(QBoxLayout.Direction.LeftToRight if event.size().width() >= 800
+                                         else QBoxLayout.Direction.TopToBottom)
+        return super().eventFilter(watched, event)
 
     def _run(self, key, function, success, *, context=None):
         if self.runner.busy(key):
@@ -372,6 +387,7 @@ class ProductionWindow(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def page_changed(self, index):
+        self.update_new_device()
         if index != 0:
             self.ohsp.cancel()
         if '光源控制' in self._tools:
@@ -383,6 +399,10 @@ class ProductionWindow(QMainWindow):
                 self.engineering.refresh()
         except Exception as exc:
             self.notify(exc)
+
+    def update_new_device(self):
+        self.new_device.setVisible(self.tabs.currentIndex() != 0 or
+                                   self.production.currentWidget() is not self.welcome)
 
     def new_task(self):
         if self._raise_tool('开始一台'):
@@ -581,7 +601,7 @@ class ProductionWindow(QMainWindow):
         try:
             self.levels.set_values(values)
             self.file.set_value('', '')
-            self.levels.error.clear()
+            self.levels.clear_error()
         finally:
             self._loading = False
         self.input_changed()
@@ -787,6 +807,7 @@ class ProductionWindow(QMainWindow):
             return
         self.bench_light.setVisible(self.batch is None)
         self.bench_light.setEnabled(not self._transition)
+        self.engineering.save_button.setEnabled(self.batch is not None and not self._transition)
         peaks = self._tools.get('各路峰高')
         if peaks is not None and self.group in peaks.numbers:
             loading = self.runner.busy('刷新峰高 CSV') or self.runner.busy(f'读取各路峰高 {self._peak_request}')
@@ -799,7 +820,7 @@ class ProductionWindow(QMainWindow):
         reason = self.levels.invalid_reason() if ready else (
             '本轮已完成，可建立返工轮次' if self.task and self.task['status'] == '已完成' else '请先确认续测条件')
         if ready and not reason and not self.file.path.text().strip():
-            reason = '请选择本次实测文件'
+            reason = '下发采集，或选择本次实测文件'
         self.save_button.setEnabled(ready and not reason and not busy)
         current = next((r for r in self.group_model.rows if r['id'] == self.group), {})
         self.confirm_button.setEnabled(
@@ -823,8 +844,25 @@ class ProductionWindow(QMainWindow):
         self.levels.fill_suggestions.setEnabled(ready and not busy and available)
         self.levels.fill_suggestions.setToolTip(
             '将建议填入本组输入；调光后选择新实测文件再保存。' if available else '本组没有完整可用的预测档位')
+        review = not self._dirty and current.get('status') in ('待确认', '待复核')
+        primary = None
+        if ready and not busy:
+            if self.complete_button.isEnabled():
+                primary = self.complete_button
+            elif review:
+                primary = self.confirm_button
+            elif self.save_button.isEnabled() and (self._dirty or current.get('status') != '已确认'):
+                primary = self.save_button
+            elif not self.file.value()[0] and not self.levels.invalid_reason():
+                primary = self.group_capture
+            elif available and self.levels.invalid_reason():
+                primary = self.levels.fill_suggestions
+        for control in (self.save_button, self.confirm_button, self.complete_button, self.group_capture,
+                        self.levels.fill_suggestions):
+            highlight_button(control, control is primary)
         if self.batch:
-            self.group_status.setText(reason or ('输入未保存' if self._dirty else current.get('status', '')))
+            self.group_status.setText(current.get('status', '') if review and ready else
+                                      reason or ('输入未保存' if self._dirty else current.get('status', '')))
         if '光源控制' in self._tools:
             self._tools['光源控制'].sync()
 
