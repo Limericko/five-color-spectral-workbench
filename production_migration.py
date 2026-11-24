@@ -262,6 +262,8 @@ def _plans(db, store, state, cancel):
                 device = job.get('device', '').strip()
                 if device and task['device'] not in ('未绑定设备', device):
                     raise ValueError('同一批次设备编号冲突。')
+                if 'chassis' in job and task['chassis'] != job['chassis']:
+                    raise ValueError('同一批次机箱编号冲突。')
                 if task['status'] == '已完成':
                     if added or not _same(current, merged):
                         raise ValueError('本地任务已完成，不能追加或修改；请建立返工轮次。')
@@ -410,6 +412,8 @@ def import_preview(store, preview, cancel=None):
                             job.get('operator', ''), template_id, template_name, run, '调测中',
                             batch.created_at, stamp, batch.identity, store._put(db, batch),
                             _json(_preparation(batch_inputs(batch, legacy_defaults()))), plan['selected']))
+                if 'chassis' in job:
+                    db.execute('INSERT INTO task_chassis VALUES (?,?)', (identity, job['chassis']))
                 result['added_tasks'] += 1
             elif plan['changed']:
                 db.execute('UPDATE tasks SET batch_payload=?,resume_required=1 WHERE id=?',

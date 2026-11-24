@@ -1,12 +1,15 @@
 """Device preparation and versioned template editing forms."""
 from PySide6.QtCore import QSignalBlocker, Signal, Qt
+from serial.tools.list_ports import comports
+import sqlite3
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QGroupBox,
     QLineEdit, QCheckBox, QSpinBox, QDoubleSpinBox, QScrollArea,
     QDialog, QDialogButtonBox, QPlainTextEdit,
 )
 from calibration_groups import DISPLAY_CHANNELS
-from qt_components import FileInput, LevelInputs, label, button, ComboBox as QComboBox
+from qt_components import FileInput, LevelInputs, TaskRunner, label, button, ComboBox as QComboBox
+from production_light import probe_light_sn, read_light_sn
 import group_optimization as opt
 import group_transfer as gt
 
@@ -14,20 +17,40 @@ import group_transfer as gt
 class NewTaskDialog(QDialog):
     def __init__(self, templates, previous=None, parent=None):
         super().__init__(parent)
+        self.workbench = parent
+        self.runner = TaskRunner(self)
+        self.runner.completed.connect(self.read_finished)
+        self.pending_close = False
+        self.reader = None
         self.setWindowTitle('开始一台')
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
-        layout.addWidget(label('设备与模板', role='title'))
+        layout.addWidget(label('光源与机箱', role='title'))
         form = QFormLayout()
+        self.ports = QComboBox()
+        self.ports.setPlaceholderText('选择光源串口')
+        port_row = QHBoxLayout()
+        port_row.addWidget(self.ports, 1)
+        self.refresh = button('刷新串口', self.refresh_ports)
+        port_row.addWidget(self.refresh)
+        form.addRow('光源串口', port_row)
         self.fields = {}
-        for key, text in (('device', '设备编号'), ('product', '产品'),
+        for key, text in (('device', '光源编号（SN）'), ('chassis', '机箱编号'),
                           ('work_order', '工单'), ('operator', '操作员')):
             edit = QLineEdit()
             edit.setMaxLength(120)
-            if key != 'device':
+            if key in ('work_order', 'operator'):
                 edit.setText((previous or {}).get(key, ''))
-            edit.setPlaceholderText('必填' if key == 'device' else '选填')
-            form.addRow(text, edit)
+            edit.setPlaceholderText('从光源串口读取' if key == 'device' else '选填')
+            if key == 'device':
+                edit.setReadOnly(True)
+                sn_row = QHBoxLayout()
+                sn_row.addWidget(edit, 1)
+                self.retry = button('重新读取', self.read_number)
+                sn_row.addWidget(self.retry)
+                form.addRow(text, sn_row)
+            else:
+                form.addRow(text, edit)
             self.fields[key] = edit
         self.template = QComboBox()
         self.template.addItem('从本台准备建立', None)
@@ -45,15 +68,86 @@ class NewTaskDialog(QDialog):
         layout.addWidget(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         buttons.rejected.connect(self.reject)
-        buttons.addButton(button('开始', self.submit, primary=True), QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        self.start = button('开始', self.submit, primary=True)
+        buttons.addButton(self.start, QDialogButtonBox.ButtonRole.ActionRole)
         layout.addWidget(buttons)
-        self.fields['device'].setFocus()
+        self.ports.currentIndexChanged.connect(self.read_number)
+        self.refresh_ports()
+
+    def refresh_ports(self):
+        light = self.workbench._tools.get('光源控制')
+        connected = getattr(getattr(light, 'port', None), 'port', '')
+        selected = connected or self.ports.currentData() or self.workbench.store.preference('light_port', '')
+        with QSignalBlocker(self.ports):
+            self.ports.clear()
+            for port in sorted(comports()):
+                self.ports.addItem(f'{port.device} · {port.description}', port.device)
+            if connected and self.ports.findData(connected) < 0:
+                self.ports.addItem(connected, connected)
+            self.ports.setCurrentIndex(self.ports.findData(selected))
+        self.read_number()
+
+    def read_number(self):
+        self.fields['device'].clear()
+        self.start.setEnabled(False)
+        name = self.ports.currentData()
+        self.retry.setEnabled(bool(name))
+        if not name:
+            self.error.setText('选择光源使用的串口后自动读号。' if self.ports.count() else
+                               '未找到串口，请连接光源后刷新。')
+            return
+        light = self.workbench._tools.get('光源控制')
+        shared = getattr(light, 'port', None)
+        self.reader = self.runner
+        if shared and shared.port == name:
+            if light.runner.workers or light.retired:
+                self.error.setText('光源正在使用，请稍后重新读取。')
+                return
+            self.reader = light.runner
+            self.reader.completed.connect(self.read_finished)
+            self.reader.submit('读取建档编号', lambda: read_light_sn(shared))
+            light.sync()
+        else:
+            self.runner.submit('读取建档编号', lambda: probe_light_sn(name))
+        self.ports.setEnabled(False)
+        self.retry.setEnabled(False)
+        self.refresh.setEnabled(False)
+        self.error.setText(f'正在从 {name} 读取光源编号…')
+
+    def read_finished(self, action, number, error):
+        if action != '读取建档编号':
+            return
+        if self.reader is not self.runner:
+            self.reader.completed.disconnect(self.read_finished)
+        self.reader = None
+        if self.pending_close:
+            self.reject()
+            return
+        self.ports.setEnabled(True)
+        self.refresh.setEnabled(True)
+        self.retry.setEnabled(True)
+        if error:
+            self.error.setText(f'读号失败，请核对串口后重试。{error}')
+            return
+        self.fields['device'].setText(number)
+        self.start.setEnabled(True)
+        self.error.clear()
+        try:
+            self.workbench.store.set_preference('light_port', self.ports.currentData())
+        except (sqlite3.Error, OSError):
+            self.error.setText('已读到编号，本次串口选择未能保存。')
+        self.fields['chassis'].setFocus()
+
+    def done(self, result):
+        if self.runner.workers:
+            self.pending_close = True
+            self.setEnabled(False)
+            return
+        super().done(result)
 
     def submit(self):
-        if not self.fields['device'].text().strip():
-            self.error.setText('请填写设备编号。')
-            self.fields['device'].setFocus()
-        else:
+        if self.start.isEnabled() and self.fields['device'].text():
             self.accept()
 
     def values(self):

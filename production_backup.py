@@ -30,8 +30,8 @@ def validate_copy(db):
     with closing(sqlite3.connect(':memory:')) as schema:
         ProductionStore._create_schema(schema)
         for (name,) in schema.execute(tables):
-            if name == 'acquisition_sources' and name not in present:
-                continue  # Rebuilt from immutable measurements when older v1 stores open.
+            if name in ('acquisition_sources', 'task_chassis') and name not in present:
+                continue  # Older v1 stores predate these additive tables.
             if name not in present or not set(schema.execute(columns, (name,))) <= set(db.execute(columns, (name,))):
                 raise ValueError(f'备份数据库表结构不完整：{name}')
     if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':

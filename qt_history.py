@@ -41,7 +41,7 @@ class HistoryPage(QWidget):
         layout.addLayout(heading)
         filters = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText('设备 / 产品 / 工单 / 日期')
+        self.search.setPlaceholderText('光源编号 / 机箱编号 / 工单 / 日期')
         self.search.setAccessibleName('搜索历史记录')
         self.search.setClearButtonEnabled(True)
         self.status = QComboBox()
@@ -52,7 +52,7 @@ class HistoryPage(QWidget):
         filters.addWidget(button('导入的准备草稿…', self.recovery_requested.emit))
         layout.addLayout(filters)
         self.model = SummaryModel((
-            ('device', '设备'), ('run_number', '轮次'), ('product', '产品'),
+            ('device', '光源编号'), ('run_number', '轮次'), ('identifier', '机箱编号 / 旧产品'),
             ('work_order', '工单'), ('updated_at', '更新时间'), ('status', '记录状态')))
         self.table = table(self.model)
         self.table.doubleClicked.connect(lambda _: self.open_selected())
@@ -124,6 +124,8 @@ class HistoryPage(QWidget):
         self.previous_page.setEnabled(self.offset > 0)
         self.next_page.setEnabled(len(rows) > 50)
         rows = rows[:50]
+        for row in rows:
+            row['identifier'] = row['chassis'] if row['chassis'] is not None else row['product']
         reload_records(self.table, rows)
         self.update_actions()
         filtered = self.search.text().strip() or self.status.currentIndex()

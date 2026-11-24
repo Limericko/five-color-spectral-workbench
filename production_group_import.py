@@ -50,10 +50,11 @@ def prepare_groups(path, batch):
     aliases = ('A', 'R', 'G', 'B', 'UV')
     if not {'组', '实测源文件', *(a + '实际' for a in aliases)} <= headers:
         raise ValueError('请选择报告中的“十一组实测档位.csv”；单组光谱请通过“选择光谱目录”导入。')
-    for key in ('批次', '设备编号'):
+    device_key = '光源编号' if '光源编号' in headers else '设备编号'
+    for key in ('批次', device_key):
         if len({r[key].strip() for r in rows if r.get(key) and r[key].strip()}) > 1:
             raise ValueError(f'档位表包含多个{key}，请选择同一轮次的报告。')
-    result.device = next((r['设备编号'].strip() for r in rows if r.get('设备编号')), '')
+    result.device = next((r[device_key].strip() for r in rows if r.get(device_key)), '')
     ids = group_ids(batch)
     if '组标识' not in headers and any((r.get('组') or '').strip() not in {str(n) for n in BASE_IDS}
                                        for r in rows):

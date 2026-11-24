@@ -118,7 +118,7 @@ def validate_production(state, batch_ids, api, groups_by_batch=None):
     for identity, job in state['jobs'].items():
         if identity not in batch_ids or not isinstance(job, dict):
             raise ValueError('设备任务引用了不存在的批次。')
-        if any(not isinstance(job.get(k, ''), str) or len(job.get(k, '')) > 120 for k in JOB_FIELDS):
+        if any(not isinstance(job.get(k, ''), str) or len(job.get(k, '')) > 120 for k in (*JOB_FIELDS, 'chassis')):
             raise ValueError('设备任务字段过长或格式无效。')
         if not isinstance(job.get('finals', {}), dict):
             raise ValueError('最终确认记录无效。')

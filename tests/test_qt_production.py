@@ -62,6 +62,57 @@ def measurement_file(tmp_path, batch):
     return path
 
 
+def test_new_task_reads_live_sn_retries_and_keeps_chassis_separate(window, qapp, monkeypatch):
+    from collections import namedtuple
+    import serial
+    import qt_preparation
+    from test_production_light import FakePort, QUERY_SN
+
+    port_info = namedtuple('PortInfo', 'device description')
+    monkeypatch.setattr(qt_preparation, 'comports', lambda: [
+        port_info('COM3', '光谱仪'), port_info('COM4', '光源')])
+    replies = iter([b'SN202605070061', b'', b'SN202605070062', b'SN202605070063'])
+    opened = []
+
+    def open_port(**_):
+        port = FakePort(next(replies))
+        opened.append(port)
+        return port
+
+    monkeypatch.setattr(serial, 'Serial', open_port)
+    window.task['product'] = '旧产品名称'
+    window.new_task()
+    dialog = window._tools['开始一台']
+    assert not opened and not dialog.start.isEnabled() and dialog.fields['device'].isReadOnly()
+    assert not dialog.fields['chassis'].text()
+    dialog.ports.setCurrentIndex(dialog.ports.findData('COM4'))
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert dialog.fields['device'].text() == 'SN202605070061'
+    dialog.retry.click()
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert not dialog.fields['device'].text() and not dialog.start.isEnabled()
+    dialog.fields['chassis'].setText('0075')
+    dialog.retry.click()
+    pump(qapp, lambda: not dialog.runner.workers)
+    dialog.start.click()
+    pump(qapp, lambda: not window.runner.workers)
+    task = window.task
+    assert (task['device'], task['chassis'], task['product']) == ('SN202605070062', '0075', '')
+    assert window.store.list_tasks(search='0075')[0]['id'] == task['id']
+    assert window.store.job(task['id'])['chassis'] == '0075'
+    folder, metadata = window.ohsp.acquisition_target(task['device'], task['device'], ())
+    assert folder == window.ohsp.csv_folder() / task['device'] / '0075'
+    assert ('机箱编号', '0075') in metadata
+    with pytest.raises(ValueError, match='核对连接'):
+        window.ohsp.acquisition_target('SN202605070061', task['device'], ())
+    window.new_task()
+    dialog = window._tools['开始一台']
+    pump(qapp, lambda: not dialog.runner.workers)
+    assert dialog.fields['device'].text() == 'SN202605070063' and not dialog.fields['chassis'].text()
+    assert all(p.closed and p.frames == [QUERY_SN] for p in opened)
+    dialog.reject()
+
+
 def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window, tmp_path, monkeypatch):
     import sqlite3
     import struct

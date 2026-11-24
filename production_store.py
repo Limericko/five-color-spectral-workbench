@@ -74,6 +74,8 @@ class ProductionStore:
                     resume_required INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS tasks_device ON tasks(device,updated_at DESC);
                 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status,updated_at DESC);
+                CREATE TABLE IF NOT EXISTS task_chassis(
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id), chassis TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS measurements(
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
                     task_id TEXT NOT NULL REFERENCES tasks(id), group_id INTEGER NOT NULL,
@@ -174,7 +176,8 @@ class ProductionStore:
         return value
 
     def _task(self, db, task_id, *, writable=False, expected=None):
-        row = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+        row = db.execute('SELECT tasks.*, chassis FROM tasks LEFT JOIN task_chassis ON task_id=id WHERE id=?',
+                         (task_id,)).fetchone()
         if row is None:
             raise ValueError('设备任务不存在。')
         task = dict(row)
@@ -203,6 +206,7 @@ class ProductionStore:
         identity, stamp = uuid.uuid4().hex, now()
         with self._connection(write=True) as db:
             template_name = ''
+            chassis = job.get('chassis')
             if template_id:
                 template = db.execute('SELECT * FROM templates WHERE id=? AND state=?',
                                       (template_id, '已发布')).fetchone()
@@ -211,6 +215,7 @@ class ProductionStore:
                 template_name = f'{template["name"]} v{template["version"]}'
             if parent_id:
                 parent = self._task(db, parent_id)
+                chassis = parent['chassis']
                 if parent['device'] != device:
                     raise ValueError('返工必须关联同一设备。')
             run = db.execute('SELECT COALESCE(MAX(run_number),0)+1 FROM tasks WHERE device=?',
@@ -220,6 +225,8 @@ class ProductionStore:
                        (identity, device, job.get('product', ''), job.get('work_order', ''),
                         job.get('operator', ''), template_id, template_name, run, parent_id,
                         '准备中', stamp, stamp))
+            if chassis is not None:
+                db.execute('INSERT INTO task_chassis VALUES (?,?)', (identity, chassis))
             self._event(db, identity, '开始一台', {'parent': parent_id})
             if prepared is not None:
                 values, batch = prepared
@@ -231,14 +238,15 @@ class ProductionStore:
         with self._connection() as db:
             conditions, args = [], []
             if search:
-                conditions.append('(device LIKE ? OR product LIKE ? OR work_order LIKE ? OR created_at LIKE ?)')
-                args += [f'%{search}%'] * 4
+                conditions.append('(device LIKE ? OR chassis LIKE ? OR product LIKE ? OR work_order LIKE ? OR created_at LIKE ?)')
+                args += [f'%{search}%'] * 5
             if status:
                 conditions.append('status=?')
                 args.append(status)
             where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
             sql = """SELECT id,device,product,work_order,operator,template,template_id,run_number,status,
-                     created_at,updated_at,selected_group,resume_required FROM tasks"""
+                     created_at,updated_at,selected_group,resume_required,chassis FROM tasks
+                     LEFT JOIN task_chassis ON task_id=id"""
             return [dict(row) for row in db.execute(sql + where +
                     ' ORDER BY updated_at DESC LIMIT ? OFFSET ?', (*args, min(200, max(1, limit)), offset))]
 
@@ -393,6 +401,8 @@ class ProductionStore:
 
     def _job(self, db, task):
         job = {key: task[key] for key in ('device', 'product', 'work_order', 'operator', 'template')}
+        if task.get('chassis') is not None:
+            job['chassis'] = task['chassis']
         job['run_number'] = task['run_number']
         job['finals'] = {str(row['group_id']): dict(record=row['token'], confirmed_at=row['confirmed_at'])
                          for row in db.execute('SELECT * FROM confirmations WHERE task_id=?', (task['id'],))}

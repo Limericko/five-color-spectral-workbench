@@ -56,8 +56,20 @@ class OhspCapture(QWidget):
     def csv_folder(self):
         return Path(self.csv_directory) if self.csv_directory else self.window.store.path.parent / 'OHSP实测'
 
-    def archive_folder(self, sn, device):
-        return self.csv_folder() / ohsp.archive_component(sn) / ohsp.archive_component(device)
+    def acquisition_target(self, sn, device, levels):
+        folder = self.csv_folder() / ohsp.archive_component(sn)
+        task = self.window.task or {}
+        metadata = ohsp.acquisition_metadata(sn, device, levels)
+        if task.get('chassis') is not None and device == task['device']:
+            if sn != device:
+                raise ValueError(f'当前光源为 {sn}，本轮光源为 {device}，请核对连接。')
+            chassis = task['chassis']
+            if chassis:
+                folder /= ohsp.archive_component(chassis)
+                metadata.append(('机箱编号', chassis))
+        else:
+            folder /= ohsp.archive_component(device)
+        return folder, metadata
 
     def choose_csv_directory(self):
         folder = self.csv_folder()
@@ -126,6 +138,8 @@ class OhspCapture(QWidget):
         context = self.window.context_key()
         sn = sn or getattr(light, 'sn', '')
         device = self.window.task['device']
+        if not sn and self.window.task.get('chassis') is not None:
+            sn = device
         if not sn:
             sn, ok = QInputDialog.getText(self, '本次实测归档', '光源 SN（见光源铭牌）')
             if not ok or not sn.strip():
@@ -137,8 +151,11 @@ class OhspCapture(QWidget):
         sn = sn.strip().upper()
         if len(sn) == 12 and sn.isascii() and sn.isdigit():
             sn = 'SN' + sn
-        self.folder = self.archive_folder(sn, device)
-        self.metadata = ohsp.acquisition_metadata(sn, device, self.window.levels.values())
+        try:
+            self.folder, self.metadata = self.acquisition_target(sn, device, self.window.levels.values())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         self.window.file.set_value('', '')
         self.context = self.window.context_key()
         self.base_ready = False

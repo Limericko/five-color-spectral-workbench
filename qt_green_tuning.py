@@ -188,7 +188,7 @@ class GreenTuningDialog(QDialog):
         if not options:
             self.status.setText('历史记录中没有已调测的设备')
             return
-        labels = [f'{i}. {t["device"]} · {t["product"]} · 第{t["run_number"]}轮 · {t["updated_at"]}'
+        labels = [f'{i}. {t["device"]} · {t.get("chassis") or t["product"]} · 第{t["run_number"]}轮 · {t["updated_at"]}'
                   for i, t in enumerate(options, 1)]
         choice, ok = QInputDialog.getItem(self, '导入历史十一组', '设备与轮次', labels, 0, False)
         if ok:

@@ -166,7 +166,7 @@ def import_history(path):
             raise ValueError(f'{name} 的实际 G 无效，请核对记录')
         levels = tuple(record.get(alias + '实际', '') for alias in ('A', 'R', 'G', 'B', 'UV'))
         row = Reading(name, None, raw, actual, history_key=(str(path), i), levels=levels,
-                      device=record.get('设备编号', ''),
+                      device=record.get('光源编号') or record.get('设备编号', ''),
                       missing_file=(raw, col, path))
         rows.append(_load_row(row))
     return rows

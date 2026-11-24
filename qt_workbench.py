@@ -24,7 +24,7 @@ from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
 import production_service as service
 
-VERSION = '2026.11.24.1 RC25'
+VERSION = '2026.11.24.2 RC26'
 
 
 def display_levels(values):
@@ -459,8 +459,7 @@ class ProductionWindow(QMainWindow):
             self._dirty = False
             self.group = None
             self.store.set_preference('active_task', identity)
-            self.identity.setText(f'{self.task["device"]} · 第{self.task["run_number"]}轮 · '
-                                  f'{self.task["template"] or "本台配置"}')
+            self.update_task_identity()
             if show:
                 self.tabs.setCurrentIndex(0)
             if self.batch is None:
@@ -945,6 +944,13 @@ class ProductionWindow(QMainWindow):
         if target is not None:
             self.load_group(target)
 
+    def update_task_identity(self):
+        details = [self.task['device']]
+        if self.task.get('chassis'):
+            details.append('机箱 ' + self.task['chassis'])
+        details.extend((f'第{self.task["run_number"]}轮', self.task['template'] or '本台配置'))
+        self.identity.setText(' · '.join(details))
+
     def acknowledge_resume(self):
         if not self.task:
             return
@@ -958,7 +964,7 @@ class ProductionWindow(QMainWindow):
         try:
             self.store.acknowledge_resume(self.task['id'], device)
             self.task = self.store.get_task(self.task['id'])
-            self.identity.setText(f'{device} · 第{self.task["run_number"]}轮 · {self.task["template"] or "本台配置"}')
+            self.update_task_identity()
             self.refresh_actions()
             self.notify('可以继续调测；新实测将追加到本轮')
         except Exception as exc:

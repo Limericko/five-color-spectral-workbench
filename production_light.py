@@ -59,6 +59,24 @@ def write_frame(port, frame):
         raise LightWriteError('串口只写入了部分命令，请核实光源状态后重新连接。')
 
 
+def read_light_sn(port):
+    port.reset_input_buffer()
+    write_frame(port, QUERY_SN)
+    raw = port.read(256)
+    numbers = set(re.findall(rb'(?<!\d)(\d{12})(?!\d)', raw))
+    if len(numbers) != 1:
+        raise ValueError('未读到唯一的光源 SN，接收：' + (raw.hex(' ').upper() or '无数据'))
+    return 'SN' + numbers.pop().decode('ascii')
+
+
+def probe_light_sn(name):
+    port, sn = connect_light(name)
+    try:
+        return sn
+    finally:
+        port.close()
+
+
 def connect_light(name, expected=''):
     import serial
     port = serial.Serial(port=None, baudrate=115200, timeout=1.2, write_timeout=.6)
@@ -66,13 +84,7 @@ def connect_light(name, expected=''):
     port.dtr = port.rts = False
     try:
         port.open()
-        port.reset_input_buffer()
-        write_frame(port, QUERY_SN)
-        raw = port.read(256)
-        numbers = set(re.findall(rb'(?<!\d)(\d{12})(?!\d)', raw))
-        if len(numbers) != 1:
-            raise ValueError('未读到唯一的光源 SN，接收：' + (raw.hex(' ').upper() or '无数据'))
-        sn = 'SN' + numbers.pop().decode('ascii')
+        sn = read_light_sn(port)
         if re.fullmatch(r'(?:SN)?\d{12}', expected.strip(), re.I) and sn[2:] != expected.strip().upper().removeprefix('SN'):
             raise ValueError(f'连接的是 {sn}，当前任务设备为 {expected}。')
         return port, sn

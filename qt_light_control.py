@@ -40,7 +40,7 @@ class LightControl(QDialog):
         self.device_id.setPlaceholderText('请输入归档用设备编号')
         self.device_id.setReadOnly(self.group_mode or hasattr(self, 'form'))
         id_row = QHBoxLayout()
-        id_row.addWidget(label('设备编号'))
+        id_row.addWidget(label('光源编号' if (window.task or {}).get('chassis') is not None else '设备编号'))
         id_row.addWidget(self.device_id, 1)
         options = button('采集设置')
         options.setMenu(window.ohsp.menu)
@@ -208,13 +208,18 @@ class LightControl(QDialog):
             self.status.setText('目标输入已改变，请从需要采集的位置重新打开。')
             return
         from production_calibration_capture import acquire
-        from production_ohsp import acquisition_metadata
         from group_transfer import parse_levels
         from custom_groups import display_number
         w = self.window
-        w.ohsp.cancel()
         title, values = self.settings()
         levels = parse_levels(values)
+        device = self.device_id.text().strip()
+        try:
+            folder, metadata = w.ohsp.acquisition_target(self.sn, device, levels)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        w.ohsp.cancel()
         if self.group_mode:
             title = f'第{display_number(w.batch, w.group)}组'
             w.file.set_value('', '')
@@ -222,10 +227,8 @@ class LightControl(QDialog):
         self.capture_state = self.target_state() if self.target_state else None
         self.captured_levels = levels
         self.stop_capture.clear()
-        device = self.device_id.text().strip()
-        args = (self.port, self.table, w.ohsp.path, w.ohsp.archive_folder(self.sn, device),
+        args = (self.port, self.table, w.ohsp.path, folder,
                 'basis' if self.basis else 'anchor', levels, self.stop_capture, self.progress.emit)
-        metadata = acquisition_metadata(self.sn, device, levels)
         pending = w.ohsp.pending
         self.runner.submit('下发采集', lambda: acquire(*args, title=title, metadata=metadata, pending=pending))
         self.sync()
@@ -279,6 +282,10 @@ class LightControl(QDialog):
         elif error:
             self.disconnect_port()
             self.status.setText(f'{action}失败：{error}')
+        elif action == '读取建档编号':
+            if result != self.sn:
+                self.disconnect_port()
+                self.status.setText('光源已更换，请重新连接后调试。')
         elif action == '连接光源':
             self.port, self.sn = result
             self.device.setText(f'{self.port.port} · {self.sn}')

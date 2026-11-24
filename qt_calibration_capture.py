@@ -93,10 +93,12 @@ class PreparationCapture(LightControl):
         self.stop.clear()
         self.snapshot = self.field_state()
         capture = self.window.ohsp
-        from production_ohsp import acquisition_metadata
         device = self.window.task['device']
-        folder = capture.archive_folder(self.sn, device)
-        metadata = acquisition_metadata(self.sn, device, self.levels if self.key == 'anchor' else ())
+        try:
+            folder, metadata = capture.acquisition_target(self.sn, device, self.levels if self.key == 'anchor' else ())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
         args = (self.port, self.table, capture.path, folder, self.key, self.levels)
         pending = capture.pending
         self.runner.submit('标定采集', lambda: acquire(*args, self.stop, self.progress.emit,

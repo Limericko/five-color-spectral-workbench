@@ -134,10 +134,11 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
     report = GroupReport(exported_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
     report.rows = rows
     caption = group_caption(batch)
+    light_label = '光源编号' if 'chassis' in (job or {}) else '设备'
     report.text(LEFT, 795, caption+('最终实测报告' if final_only else '实测报告'), 22, ACCENT, 'bold')
     if job and job.get('device'):
         report.text(LEFT, 775, report.fit(' · '.join(v for v in (
-            '设备 '+job['device'], job.get('product'), job.get('work_order'),
+            light_label+' '+job['device'], '机箱编号 '+job['chassis'] if job.get('chassis') else job.get('product'), job.get('work_order'),
             job.get('operator')) if v), RIGHT-LEFT), 9)
     report.text(LEFT, 752, report.fit(f'批次：{batch.created_at.replace("T", " ")} · {batch.identity[:12]}',
                                     RIGHT-LEFT), 9)
@@ -162,7 +163,7 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
             report.new_page()
             report.text(LEFT, 795, caption+'实测汇总（续）', 18, ACCENT, 'bold')
             report.text(LEFT, 752, report.fit(
-                f'设备 {(job or {}).get("device","—")} · 批次 {batch.identity[:12]}', RIGHT-LEFT), 9)
+                f'{light_label} {(job or {}).get("device","—")} · 批次 {batch.identity[:12]}', RIGHT-LEFT), 9)
         table_rows = [headers]
         for row in rows[page_start:page_start+11]:
             status = ('已确认' if final_only else '无法比较' if row.error else '未实测' if row.measured is None else
@@ -185,7 +186,7 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
         report.text(LEFT, 810, '实测对比 · ' + ('保存时的参考与口径' if preserve_saved else '原第3组共用标准'),
                     12, ACCENT, 'bold')
         report.text(RIGHT, 789, report.fit(
-            f'设备 {job["device"]}' if job and job.get('device') else f'批次 {batch.identity[:12]}',
+            f'{light_label} {job["device"]}' if job and job.get('device') else f'批次 {batch.identity[:12]}',
             RIGHT-LEFT), 8, MUTED, align='right')
         for slot, row in enumerate(rows[start:start+2]):
             top = 764-slot*354
@@ -265,10 +266,12 @@ def export_group_measurement_report(parent, api, batch, records, *, job=None, fi
                     report.save(staging/f'{caption}实测对比报告.pdf')
                 with (staging/f'{caption}实测档位.csv').open('w',encoding='utf-8-sig',newline='') as handle:
                     writer = csv.writer(handle)
+                    has_chassis = 'chassis' in (job or {})
                     writer.writerow(['批次','组',*(f'{a}实际' for a in DISPLAY_ALIASES),'记录来源',
                                      '保存或基准确认时间','实测源文件','谱形重合%','相对RMSE%',
                                      '对齐点','对齐波长nm','实测对齐增益','无法比较原因',
-                                     '设备编号','产品','工单','操作员','最终确认时间','组标识','强度列号'])
+                                     '光源编号' if has_chassis else '设备编号','机箱编号' if has_chassis else '产品',
+                                     '工单','操作员','最终确认时间','组标识','强度列号'])
                     for row in report.rows:
                         comp = row.comparison
                         writer.writerow([batch.identity,display_number(batch,row.number),*display_channels(row.actual or ('',)*5),
@@ -276,7 +279,7 @@ def export_group_measurement_report(parent, api, batch, records, *, job=None, fi
                             comp.overlap if comp else '',comp.relative_rmse if comp else '',
                             comp.alignment_sample if comp else '',comp.alignment_wavelength if comp else '',
                             comp.gain if comp else '',row.error,
-                            *((job or {}).get(k,'') for k in ('device','product','work_order','operator')),
+                            *((job or {}).get(k,'') for k in ('device','chassis' if has_chassis else 'product','work_order','operator')),
                             (job or {}).get('finals',{}).get(str(row.number),{}).get('confirmed_at','')
                             if final_only else '', row.number,
                             dict(row.measured.metadata).get('选择的强度列','') if row.measured else ''])
