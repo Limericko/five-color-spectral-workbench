@@ -533,7 +533,7 @@ class GroupTransferUI(ProductionUI, GroupTuningUI):
             self._populate_transfer()
             comp = batch.anchor_comparison
             self.transfer_anchor_info.set(
-                f'第3组基准 · {batch.mode} · 面积重合 {comp.overlap:.2f}% · 相对RMSE {comp.relative_rmse:.2f}%\n'
+                f'第{batch.anchor_group}组基准 · {batch.mode} · 面积重合 {comp.overlap:.2f}% · 相对RMSE {comp.relative_rmse:.2f}%\n'
                 + self._transfer_alignment_info(comp) +
                 '人工确认匹配，非软件自动判定合格。原始标定光谱未修改。')
             complete = sum(g.complete for g in batch.groups)
@@ -633,7 +633,7 @@ class GroupTransferUI(ProductionUI, GroupTuningUI):
         self.transfer_history_label.configure(text='历史记录 · 可续测' if self._transfer_historical
             else '沿用已保存基准' if self._uses_saved_transfer_reference() else '第3组共用标准')
         if self.transfer_batch and len(self.transfer_batch.groups) != 11:
-            self.transfer_history_label.configure(text=f'基准：第{display_number(self.transfer_batch,3)}组（原3）')
+            self.transfer_history_label.configure(text=f'基准：第{display_number(self.transfer_batch,self.transfer_batch.anchor_group)}组（原{self.transfer_batch.anchor_group}）')
 
     def _select_transfer_batch(self, _event=None):
         if self._busy:
@@ -660,7 +660,7 @@ class GroupTransferUI(ProductionUI, GroupTuningUI):
             if self._uses_saved_transfer_reference() else '已切换到当前批次。')
 
     def _populate_transfer(self):
-        selection = str(self.production['positions'].get(self.transfer_batch.identity, 3))
+        selection = str(self.production['positions'].get(self.transfer_batch.identity, self.transfer_batch.anchor_group))
         self.transfer_tree.delete(*self.transfer_tree.get_children())
         grouped = group_records(self.transfer_batch, self.transfer_records)
         job = self._production_job()
@@ -801,20 +801,20 @@ class GroupTransferUI(ProductionUI, GroupTuningUI):
             if choice.isdecimal() and 0 < int(choice) <= len(records):
                 record = records[int(choice)-1]
             title = f'第 {display_number(batch,number)} 组 · ' + (
-                '基准标准谱形对照（原第3组）' if mode == transfer.MATLAB_MODE else
-                '真实标准与实测' if number == 3 else '预测与实测（无本组标准）')
-            if number == 3:
-                curves.append((batch.standard, '真实标准第3组', self.colors['target'], '-'))
+                f'基准标准谱形对照（原第{batch.anchor_group}组）' if mode == transfer.MATLAB_MODE else
+                '真实标准与实测' if number == batch.anchor_group else '预测与实测（无本组标准）')
+            if number == batch.anchor_group:
+                curves.append((batch.standard, f'真实标准第{batch.anchor_group}组', self.colors['target'], '-'))
             if group.predicted is not None:
                 curves.append((group.predicted, '单路叠加预测（未实测）', self.colors['model'], '--'))
-            measured = record.measured if record else batch.anchor_measured if number == 3 else None
+            measured = record.measured if record else batch.anchor_measured if number == batch.anchor_group else None
             if measured is not None:
                 curves.append((measured, '已保存实测' if record else '基准混光实测', self.colors['measured'], '-.'))
             units = {s.unit for s, *_ in curves}
             if mode == '原始强度' and (len(units) > 1 or '' in units):
                 # A model using different measurement units must not masquerade as comparable.
-                curves = [c for c in curves if c[0].unit == batch.standard.unit] if number == 3 else []
-            comp = record.comparison if record else batch.anchor_comparison if number == 3 else (
+                curves = [c for c in curves if c[0].unit == batch.standard.unit] if number == batch.anchor_group else []
+            comp = record.comparison if record else batch.anchor_comparison if number == batch.anchor_group else (
                 group.shape_comparison if mode == transfer.MATLAB_MODE else None)
             if mode == transfer.MATLAB_MODE and comp is None:
                 # Never show raw curves under a single-point-aligned axis if alignment failed.
@@ -823,13 +823,13 @@ class GroupTransferUI(ProductionUI, GroupTuningUI):
                 # Use exactly the scored common grid and normalization for the two compared curves.
                 curves = [
                     (self.domain.Spectrum(comp.wavelengths, comp.reference, unit=(
-                        batch.standard.unit if number == 3 or mode == transfer.MATLAB_MODE else group.predicted.unit)),
-                     comp.reference_name, self.colors['target' if number == 3 or mode == transfer.MATLAB_MODE else 'model'], '-'),
+                        batch.standard.unit if number == batch.anchor_group or mode == transfer.MATLAB_MODE else group.predicted.unit)),
+                     comp.reference_name, self.colors['target' if number == batch.anchor_group or mode == transfer.MATLAB_MODE else 'model'], '-'),
                     (self.domain.Spectrum(comp.wavelengths, comp.candidate),
-                     '已保存实测' if record else '基准混光实测' if number == 3 else '预测谱（未实测）',
+                     '已保存实测' if record else '基准混光实测' if number == batch.anchor_group else '预测谱（未实测）',
                      self.colors['measured' if measured is not None else 'model'], '-.'),
                 ]
-            source = '实测' if record else '基准实测' if number == 3 else '预测 · 未实测'
+            source = '实测' if record else '基准实测' if number == batch.anchor_group else '预测 · 未实测'
             info = (f'{source} · 重合 {comp.overlap:.2f}% · 相对RMSE {comp.relative_rmse:.2f}%'
                     if comp else f'{source} · 无法比较')
             self.transfer_measurement_info.set(info)

@@ -60,21 +60,35 @@ class Refinement:
     notes: tuple
 
 
-def parse_targets(text):
+def rebase_targets(text, anchor_group):
+    gt.validate_anchor_group(anchor_group)
+    values = _target_values(text)
+    return ','.join(format(v / values[anchor_group-1], '.12g') for v in values)
+
+
+def _target_values(text):
     try:
         values = tuple(float(x.strip()) for x in text.replace('，', ',').split(','))
     except (ValueError, AttributeError) as exc:
-        raise ValueError('输出目标请填写11个逗号分隔的正数，第3个必须为1。') from exc
+        raise ValueError('输出目标请填写11个逗号分隔的正数。') from exc
     if (len(values) != 11 or any(not math.isfinite(x) or x <= 0 for x in values)
-            or abs(values[2]-1) > 1e-12 or any(b-a < .01 for a,b in zip(values,values[1:]))):
-        raise ValueError('需11个递增输出目标，相邻至少相差0.01，第3组必须为1；这是相对谱面积，不是光通量。')
+            or any(b <= a for a,b in zip(values,values[1:]))):
+        raise ValueError('需11个递增的正数作为相对谱面积目标。')
     return values
 
 
-def orange_ladder(actual):
-    """Original reference A steps, except the confirmed DUT anchor in group 3."""
+def parse_targets(text, anchor_group=gt.ANCHOR_GROUP):
+    gt.validate_anchor_group(anchor_group)
+    values = _target_values(text)
+    if abs(values[anchor_group-1]-1) > 1e-12 or any(b-a < .01-1e-12 for a,b in zip(values,values[1:])):
+        raise ValueError(f'相邻输出目标至少相差0.01，第{anchor_group}组必须为1。')
+    return values
+
+
+def orange_ladder(actual, anchor_group=gt.ANCHOR_GROUP):
+    """Original reference A steps, except the confirmed DUT anchor in the selected group."""
     values = list(GROUP_CHANNELS[0][3])
-    values[2] = gt.parse_levels(actual)[0]
+    values[gt.validate_anchor_group(anchor_group)-1] = gt.parse_levels(actual)[0]
     return tuple(values)
 
 
@@ -251,15 +265,17 @@ def _solve_fixed_orange(model, orange, seed):
     return min(choices, key=score)
 
 
-def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=DEFAULT_TARGETS,
+def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=None,
                       alignment_sample=299,allow_low=False,minimum_overlap=90.,confirmed=False,
-                      method=OPTIMIZED):
+                      method=OPTIMIZED,anchor_group=gt.ANCHOR_GROUP):
+    gt.validate_anchor_group(anchor_group)
     if not confirmed:
-        raise ValueError('请确认第3组基准和所选预测方法。')
+        raise ValueError(f'请确认第{anchor_group}组基准和所选预测方法。')
     if method not in (FIXED_A, OPTIMIZED):
         raise ValueError('未知的全谱预测方法。')
     fixed = method == FIXED_A
-    desired = () if fixed else parse_targets(targets)
+    desired = () if fixed else parse_targets(
+        rebase_targets(DEFAULT_TARGETS, anchor_group) if targets is None else targets, anchor_group)
     threshold = float(minimum_overlap)
     if not math.isfinite(threshold) or not 0 < threshold <= 100:
         raise ValueError('预测谱形参考线须为0–100之间的数值（不含0），不是设备合格线。')
@@ -273,24 +289,24 @@ def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=
                                   *(c.input_file for _,c in curves)) if s))
     verify_snapshots(snapshots)
     model = SpectralModel(api,dict(curves),standard,measured,actual,alignment_sample,allow_low)
-    oranges = orange_ladder(actual) if fixed else ()
+    oranges = orange_ladder(actual, anchor_group) if fixed else ()
     for number, value in enumerate(oranges, 1):
         if not model.low[0] <= value <= model.high[0]:
             raise ValueError(f'第{number}组固定A{value}超出允许标定范围'
                              f'{model.low[0]:g}–{model.high[0]:g}；请补测橙光，未自动缩放。')
-    anchor_comp = gt.compare_spectra(api,standard,measured,gt.MATLAB_MODE,'真实标准第3组',
+    anchor_comp = gt.compare_spectra(api,standard,measured,gt.MATLAB_MODE,f'真实标准第{anchor_group}组',
                                     alignment_sample=alignment_sample)
     info = OptimizationInfo(method,desired,tuple(float(v) for v in model.gains),
                             model.fit_error*100,model.condition,model.anchor_area,bool(allow_low),threshold,
                             ('仅同一基准拟合，未独立验证其他档位；高低档须实测。',
                              ('固定各组橙光，仅优化R/G/B/UV；模型相对谱面积仅展示，不作为目标。'
-                              if fixed else '相对输出=公共波段谱面积/第3组实测谱面积；非光通量，非标准组亮度。'),
+                              if fixed else f'相对输出=公共波段谱面积/第{anchor_group}组实测谱面积；非光通量，非标准组亮度。'),
                              '默认禁止低档估算；达到标定边界应补测，不能按4095上限外推。'),
                             oranges)
     groups,previous,seed = [],0.,model.actual.copy()
     for index,target in enumerate((None,)*11 if fixed else desired):
         number = index+1
-        if number == 3:
+        if number == anchor_group:
             levels,area_min,area_max = model.actual.astype(int),.98,1.02
         elif fixed:
             levels = _solve_fixed_orange(model,oranges[index],seed)
@@ -299,21 +315,21 @@ def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=
         values = model.predict(levels)
         output = float(model.q@values)/model.anchor_area
         spectrum = model.spectrum(values,'实测幅度校正的单路叠加预测（未实测）')
-        comparison = gt.compare_spectra(api,standard,spectrum,gt.MATLAB_MODE,'第3组标准谱形（共用参考）',
+        comparison = gt.compare_spectra(api,standard,spectrum,gt.MATLAB_MODE,f'第{anchor_group}组标准谱形（共用参考）',
                                         alignment_sample=alignment_sample)
         notes = []
         within_area = True if fixed else area_min <= output <= area_max
         if not within_area:
             notes.append(f'输出目标{target:g}×未达：模型{output:.3f}×；容差±2%，未自动降低目标')
-        score = anchor_comp.overlap if number == 3 else comparison.overlap
+        score = anchor_comp.overlap if number == anchor_group else comparison.overlap
         acceptable = within_area and score >= threshold
         if score < threshold:
             notes.append(f'谱形{score:.2f}%低于预测参考线{threshold:g}%；'
                          + ('固定橙光未降低，请查看其余通道边界并补测' if fixed else '需调整目标或补测'))
-        if number == 3:
-            notes.append('保留第3组真实档位；不因模型优化改写基准')
+        if number == anchor_group:
+            notes.append(f'保留第{anchor_group}组真实档位；不因模型优化改写基准')
             acceptable = True
-        if not fixed and number != 3 and output <= previous:
+        if not fixed and number != anchor_group and output <= previous:
             acceptable = False
             notes.append('输出不递增，不能作为本组有效建议')
         channels = []
@@ -325,15 +341,15 @@ def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=
                 warnings.append('低于最低标定档：0到首测点线性估算，须补测')
             if levels[i] in (min(c.column_levels),max(c.column_levels)):
                 warnings.append('触及已测边界，扩大范围前须补测')
-                if fixed and i > 0 and number != 3:
+                if fixed and i > 0 and number != anchor_group:
                     notes.append(f'{alias}{int(levels[i])}触及已测'
                                  + ('上限' if levels[i] == max(c.column_levels) else '下限'))
             if c.response_error:
                 warnings.append('保留响应回退数据，需核查对应档位')
-            if number == 3:
+            if number == anchor_group:
                 warnings.append('保留实际基准')
             channels.append(gt.TransferChannel(key,alias,reference[index],anchor,
-                reference[index]/reference[2],None,int(levels[i]),None,'；'.join(warnings)))
+                reference[index]/reference[anchor_group-1],None,int(levels[i]),None,'；'.join(warnings)))
         if acceptable:
             previous = output
         seed = levels
@@ -342,7 +358,7 @@ def predict_optimized(api,calibration,standard,measured,actual_levels,*,targets=
                                                oranges[index] if fixed else None)))
     verify_snapshots(snapshots)
     return gt.TransferBatch(uuid.uuid4().hex,datetime.now().isoformat(timespec='seconds'),gt.MATLAB_MODE,
-        actual,standard,measured,anchor_comp,curves,tuple(groups),snapshots,info)
+        actual,standard,measured,anchor_comp,curves,tuple(groups),snapshots,info,anchor_group=anchor_group)
 
 
 def predict_custom_group(api, batch, model, identity, orange):
@@ -354,7 +370,7 @@ def predict_custom_group(api, batch, model, identity, orange):
     output = float(model.q@values)/model.anchor_area
     spectrum = model.spectrum(values, '自定义组 · 固定橙光四路预测（未实测）')
     comparison = gt.compare_spectra(api, batch.standard, spectrum, gt.MATLAB_MODE,
-        '基准标准谱形（原第3组）', alignment_sample=batch.anchor_comparison.alignment_sample or 299)
+        f'基准标准谱形（原第{batch.anchor_group}组）', alignment_sample=batch.anchor_comparison.alignment_sample or 299)
     threshold = batch.optimization.minimum_overlap if batch.optimization else 90.
     notes = [] if comparison.overlap >= threshold else [f'谱形低于预测参考线{threshold:g}%，需实测调优']
     channels = []
@@ -447,8 +463,8 @@ def refine_measurement(api,batch,number,measured,actual_levels,*,step=.20,use_sa
     predicted = model.spectrum(values,'本轮局部实测反馈预测（尚未实测）')
     # Evaluate "before" and "after" on precisely the same model-common wavelength band.
     before = gt.compare_spectra(api,batch.standard,model.spectrum(model.measured,'本轮实际实测公共波段'),
-                                gt.MATLAB_MODE,'本轮实测与第3组标准谱形',alignment_sample=point)
-    after = gt.compare_spectra(api,batch.standard,predicted,gt.MATLAB_MODE,'第3组标准谱形（共用参考）',
+                                gt.MATLAB_MODE,f'本轮实测与第{batch.anchor_group}组标准谱形',alignment_sample=point)
+    after = gt.compare_spectra(api,batch.standard,predicted,gt.MATLAB_MODE,f'第{batch.anchor_group}组标准谱形（共用参考）',
                                alignment_sample=point)
     notes = ['只预测本轮局部变化；调档后须重新测量，不自动改写实际档位。',
              f'每路不超过当前档位±{step:.0%}且在已测范围内；公共谱面积变化限制±3%。',

@@ -73,12 +73,13 @@ def _settings(inputs, *, strict=False):
         # A preparation draft may contain unfinished text; exact text is kept
         # separately in recovery.inputs, not discarded or interpreted as actuals.
         point, threshold = 299, 90.
+    anchor_group = gt.validate_anchor_group(values.get('transfer_anchor_group', gt.ANCHOR_GROUP))
     if strict:
         if values['transfer_mode'] not in gt.MATCH_MODES or values['transfer_method'] not in opt.METHODS:
             raise ValueError('模板算法或比较口径无效。')
         if values['transfer_method'] == opt.OPTIMIZED:
-            opt.parse_targets(values['transfer_output_targets'])
-    return dict(mode=values['transfer_mode'], method=values['transfer_method'],
+            opt.parse_targets(values['transfer_output_targets'], anchor_group)
+    return dict(anchor_group=anchor_group, mode=values['transfer_mode'], method=values['transfer_method'],
                 alignment_sample=point, minimum_overlap=threshold,
                 targets=values['transfer_output_targets'], allow_low=values['transfer_allow_low'])
 
@@ -350,7 +351,8 @@ def _import_templates(db, store, production, cancel):
         rows = db.execute('SELECT * FROM templates WHERE name=? ORDER BY version DESC', (name,)).fetchall()
         for row in rows:
             known = store._get(db, row['payload'])
-            if (row['state'] == '已发布' and known['settings'] == value['settings']
+            known_settings = {'anchor_group': gt.ANCHOR_GROUP, **known['settings']}
+            if (row['state'] == '已发布' and known_settings == value['settings']
                     and known['layout'] == value['layout']
                     and _same(replace(known['standard'], input_file=None), value['standard'])):
                 result[name] = (row['id'], f'{name} v{row["version"]}')

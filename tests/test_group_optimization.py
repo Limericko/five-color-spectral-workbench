@@ -136,6 +136,7 @@ def test_legacy_schema_migration_keeps_original_method(tmp_path):
     def old_shape(value):
         if isinstance(value,dict):
             if value.get('type')=='TransferBatch':
+                value['fields'].pop('anchor_group')
                 value['fields'].pop('optimization')
                 value['fields'].pop('refinements')
             if value.get('type')=='TransferGroup':

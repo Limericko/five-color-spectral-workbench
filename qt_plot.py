@@ -2,7 +2,8 @@
 import math
 from io import BytesIO
 import numpy as np
-from PySide6.QtCore import QTimer, Qt, Signal, QRect, QPoint, QSaveFile, QIODevice
+from PySide6.QtCore import QTimer, Qt, Signal, QRect, QPoint, QPointF, QRectF, QSaveFile, QIODevice
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QSizePolicy, QRubberBand, QFileDialog, QMessageBox, QMenu,
 )
@@ -10,7 +11,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib import rc_context, rcParams
 
-from qt_components import button, label, ChoiceButtons, WrapLayout
+from qt_components import button, label, ChoiceButtons, WrapLayout, theme_tokens, mono_font
 from spectrum_display import reset_spectrum_view, visible_extrema, DISPLAY_BAND
 
 rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'DejaVu Sans']
@@ -22,21 +23,28 @@ class SpectrumCanvas(FigureCanvasQTAgg):
     coordinates = Signal(str)
     data_available = Signal(bool)
     layers_changed = Signal()
+    wavelength_hovered = Signal(float)
+    bounds_changed = Signal(float, float)
 
     def __init__(self, *, show_prediction=False):
         with rc_context({'font.sans-serif': ['Microsoft YaHei', 'DejaVu Sans'],
                          'axes.unicode_minus': False}):
-            figure = Figure(figsize=(8, 4), facecolor='white')
+            t = theme_tokens('light')
+            figure = Figure(figsize=(8, 4), facecolor=t['plot_bg'])
             self.axis = figure.add_subplot(111)
+            self.axis.set_facecolor(t['plot_bg'])
             figure.subplots_adjust(left=.085, right=.98, top=.94, bottom=.17)
-            self.reference, = self.axis.plot([], [], color='#304d61', lw=1.7, label='标准谱形')
-            self.measured, = self.axis.plot([], [], color='#19877d', lw=1.6, ls='--', label='实测谱形')
-            self.theory, = self.axis.plot([], [], color='#b47e42', lw=1.1, ls=':', label='预测谱形')
-            self.axis.set_xlabel('波长 / nm')
-            self.axis.set_ylabel('对齐后强度数值')
+            self.reference, = self.axis.plot([], [], color=t['plot_ref'], lw=1.8, label='标准谱形')
+            self.measured, = self.axis.plot([], [], color=t['plot_meas'], lw=1.7, ls='--', label='实测谱形')
+            self.theory, = self.axis.plot([], [], color=t['plot_pred'], lw=1.2, ls=':', label='预测谱形')
+            self.axis.set_xlabel('波长 / nm', color=t['plot_tick'])
+            self.axis.set_ylabel('对齐后强度数值', color=t['plot_tick'])
             self.axis.spines[['top', 'right']].set_visible(False)
-            self.axis.grid(axis='y', color='#e8eded', linewidth=.6)
-            self.axis.tick_params(colors='#5c7075', labelsize=9)
+            self.axis.spines['left'].set_color(t['border_strong'])
+            self.axis.spines['bottom'].set_color(t['border_strong'])
+            self.axis.grid(axis='y', color=t['plot_grid'], linewidth=.7)
+            self.axis.tick_params(colors=t['plot_tick'], labelsize=9)
+            self._legend_text_color = t['text']
             self.legend = None
             self._legend_key = None
             self._series = []
@@ -64,12 +72,16 @@ class SpectrumCanvas(FigureCanvasQTAgg):
         self.zoom_axis = 'both'
         self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self)
         self._pan = None
+        self._hover_pos = None
+        self._crosshair_dot_color = QColor(theme_tokens('light')['primary'])
+        self._crosshair_color = QColor(self._crosshair_dot_color)
+        self._crosshair_color.setAlpha(95)
         self.mpl_connect('scroll_event', self._scroll)
         self.mpl_connect('button_press_event', self._press)
         self.mpl_connect('motion_notify_event', self._move)
         self.mpl_connect('button_release_event', self._release)
         self.mpl_connect('key_press_event', self._key)
-        self.mpl_connect('figure_leave_event', lambda _: self.coordinates.emit(''))
+        self.mpl_connect('figure_leave_event', self._leave)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.clear()
@@ -222,6 +234,27 @@ class SpectrumCanvas(FigureCanvasQTAgg):
         self._remember()
         self.draw_idle()
 
+    def apply_theme(self, theme='light'):
+        t = theme_tokens(theme)
+        self.figure.set_facecolor(t['plot_bg'])
+        self.axis.set_facecolor(t['plot_bg'])
+        self.reference.set_color(t['plot_ref'])
+        self.measured.set_color(t['plot_meas'])
+        self.theory.set_color(t['plot_pred'])
+        self.axis.xaxis.label.set_color(t['plot_tick'])
+        self.axis.yaxis.label.set_color(t['plot_tick'])
+        self.axis.spines['left'].set_color(t['border_strong'])
+        self.axis.spines['bottom'].set_color(t['border_strong'])
+        self.axis.grid(axis='y', color=t['plot_grid'], linewidth=.7)
+        self.axis.tick_params(colors=t['plot_tick'], labelsize=9)
+        self._legend_text_color = t['text']
+        self._crosshair_dot_color = QColor(t['primary'])
+        self._crosshair_color = QColor(self._crosshair_dot_color)
+        self._crosshair_color.setAlpha(95)
+        self._legend_key = None
+        self.update_legend()
+        self.draw_idle()
+
     def update_legend(self):
         handles = [line for line in self.axis.lines
                    if line.get_visible() and len(line.get_xdata())]
@@ -237,6 +270,7 @@ class SpectrumCanvas(FigureCanvasQTAgg):
         if self.legend is not None:
             for text in self.legend.get_texts():
                 text.set_parse_math(False)
+                text.set_color(getattr(self, '_legend_text_color', '#162B30'))
         self._legend_key = key
         self.data_available.emit(bool(handles))
         self._layout_axes()
@@ -246,8 +280,11 @@ class SpectrumCanvas(FigureCanvasQTAgg):
         width, height = max(self.width(), 240), max(self.height(), 230)
         legend_rows = math.ceil(len(self._legend_key or ())/3)
         top = min(height*.43, 12 + legend_rows*20)
-        self.figure.subplots_adjust(left=min(.28, 74/width), right=1-18/width,
+        left = min(.28, 74/width)
+        right = 1-18/width
+        self.figure.subplots_adjust(left=left, right=right,
                                     top=1-top/height, bottom=min(.30, 48/height))
+        self.bounds_changed.emit(left, right)
 
     def _view(self):
         return tuple(self.axis.get_xlim()), tuple(self.axis.get_ylim())
@@ -331,9 +368,23 @@ class SpectrumCanvas(FigureCanvasQTAgg):
         self.navigation_mode = mode
         self.setCursor(Qt.CursorShape.OpenHandCursor if mode == 'pan' else Qt.CursorShape.CrossCursor)
 
+    def _leave(self, _):
+        self._hover_pos = None
+        self.coordinates.emit('')
+        self.wavelength_hovered.emit(-1.0)
+        self.update()
+
     def _move(self, event):
-        if event.inaxes is self.axis and event.xdata is not None and event.ydata is not None:
+        if event.inaxes is self.axis and event.xdata is not None and event.ydata is not None and event.x is not None and event.y is not None:
+            ratio = self.device_pixel_ratio or 1.0
+            self._hover_pos = (event.x / ratio, self.height() - event.y / ratio)
             self.coordinates.emit(f'{event.xdata:.1f} nm   {event.ydata:.4g}')
+            self.wavelength_hovered.emit(float(event.xdata))
+            self.update()
+        elif self._hover_pos is not None:
+            self._hover_pos = None
+            self.wavelength_hovered.emit(-1.0)
+            self.update()
         if self._pan is not None and event.x is not None and event.y is not None:
             pixel, py, ((left, right), (bottom, top)), axes = self._pan
             if self.navigation_mode == 'box':
@@ -352,6 +403,27 @@ class SpectrumCanvas(FigureCanvasQTAgg):
                 shift_y = (event.y-py) / max(1, self.axis.bbox.height) * (top-bottom)
                 self.axis.set_ylim(bottom-shift_y, top-shift_y)
             self.draw_idle()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._hover_pos is None or self._pan is not None:
+            return
+        x_qt, y_qt = self._hover_pos
+        ratio = self.device_pixel_ratio or 1.0
+        bbox = self.axis.bbox
+        x0, x1 = bbox.x0 / ratio, bbox.x1 / ratio
+        y_top = self.height() - bbox.y1 / ratio
+        y_bot = self.height() - bbox.y0 / ratio
+        if not (x0 <= x_qt <= x1 and y_top <= y_qt <= y_bot):
+            return
+        painter = QPainter(self)
+        painter.setPen(QPen(self._crosshair_color, 1.0, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(x_qt, y_top), QPointF(x_qt, y_bot))
+        painter.drawLine(QPointF(x0, y_qt), QPointF(x1, y_qt))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._crosshair_dot_color)
+        painter.drawEllipse(QPointF(x_qt, y_qt), 3.0, 3.0)
+        painter.end()
 
     def _release(self, event):
         if self._pan is not None:
@@ -394,11 +466,79 @@ class SpectrumCanvas(FigureCanvasQTAgg):
             self.draw_idle()
 
 
+class SpectrumColorBar(QWidget):
+    """Compact 390-700 nm visible spectrum reference strip with live cursor indicator."""
+    _STOPS = (
+        (0.00, '#6D28D9'),
+        (0.14, '#4338CA'),
+        (0.26, '#2563EB'),
+        (0.38, '#06B6D4'),
+        (0.49, '#16A34A'),
+        (0.60, '#84CC16'),
+        (0.69, '#EAB308'),
+        (0.77, '#F97316'),
+        (0.90, '#EF4444'),
+        (1.00, '#991B1B'),
+    )
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._left = 0.085
+        self._right = 0.98
+        self._view = DISPLAY_BAND
+        self._cursor_fraction = None
+        self._border_color = QColor('#101828')
+        self.setFixedHeight(10)
+        self.setToolTip('390–700 nm 物理可见光谱色域标尺')
+
+    def set_bounds(self, left, right):
+        self._left, self._right = left, right
+        self.update()
+
+    def sync_range(self, axis):
+        self._view = axis.get_xlim()
+        self.update()
+
+    def set_wavelength(self, nm):
+        low, high = self._view
+        self._cursor_fraction = (nm - low) / (high - low) if low <= nm <= high else None
+        self.update()
+
+    def set_border_color(self, color):
+        self._border_color = QColor(color)
+        self.update()
+
+    def paintEvent(self, event):
+        x0 = self.width() * self._left
+        x1 = self.width() * self._right
+        span = max(12.0, x1 - x0)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        low, high = self._view
+        pixels_per_nm = span / (high - low)
+        gradient = QLinearGradient(x0 + (DISPLAY_BAND[0] - low) * pixels_per_nm, 0,
+                                   x0 + (DISPLAY_BAND[1] - low) * pixels_per_nm, 0)
+        for pos, hex_color in self._STOPS:
+            gradient.setColorAt(pos, QColor(hex_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.setOpacity(0.85)
+        painter.drawRoundedRect(QRectF(x0, 3.0, span, 4.0), 2.0, 2.0)
+        if self._cursor_fraction is not None:
+            cx = x0 + self._cursor_fraction * span
+            painter.setOpacity(1.0)
+            painter.setPen(QPen(self._border_color, 1.5))
+            painter.setBrush(QColor('#FFFFFF'))
+            painter.drawEllipse(QPointF(cx, 5.0), 3.6, 3.6)
+        painter.end()
+
+
 class SpectrumPlot(QWidget):
     def __init__(self, parent=None, *, image_export=False, show_prediction=False):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
         actions = QHBoxLayout()
         self.caption = label('标准与实测', role='muted')
         actions.addWidget(self.caption, 1)
@@ -451,7 +591,14 @@ class SpectrumPlot(QWidget):
         tools.addWidget(navigation)
         layout.addWidget(self.tools)
         layout.addWidget(self.canvas, 1)
+        self.color_bar = SpectrumColorBar(self)
+        self.color_bar.sync_range(self.canvas.axis)
+        self.canvas.axis.callbacks.connect('xlim_changed', self.color_bar.sync_range)
+        self.canvas.bounds_changed.connect(self.color_bar.set_bounds)
+        self.canvas.wavelength_hovered.connect(self.color_bar.set_wavelength)
+        layout.addWidget(self.color_bar)
         self.position = label('', role='muted')
+        self.position.setFont(mono_font(11))
         layout.addWidget(self.position)
         self.mode.currentIndexChanged.connect(self.update_navigation)
         self.axes.currentIndexChanged.connect(self.update_navigation)
@@ -493,6 +640,10 @@ class SpectrumPlot(QWidget):
                 raise OSError(output.errorString())
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, '导出对比图失败', str(exc))
+
+    def apply_theme(self, theme='light'):
+        self.canvas.apply_theme(theme)
+        self.color_bar.set_border_color(theme_tokens(theme)['text'])
 
     def show_data(self, comparison=None, standard=None, predicted=None, *, peaks=None):
         self.canvas.show_comparison(comparison, standard, predicted, lock=self.lock.isChecked(), peaks=peaks)

@@ -21,7 +21,7 @@ class GroupTuningUI:
         record = self._selected_transfer_measurement()
         if record is not None:
             return record.measured,record.actual_levels
-        if self.transfer_batch is not None and self._transfer_selected == 3:
+        if self.transfer_batch is not None and self._transfer_selected == self.transfer_batch.anchor_group:
             return self.transfer_batch.anchor_measured,self.transfer_batch.anchor_levels
         return None
 

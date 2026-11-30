@@ -509,7 +509,7 @@ def test_templates_are_safe_versioned_service_snapshots_and_no_batch_recovery(tm
     value = store.template(recovery['template_id'])
     assert set(value) == {'standard', 'settings', 'layout'}
     assert value['standard'].input_file is None
-    assert set(value['settings']) == {'mode', 'method', 'alignment_sample', 'allow_low',
+    assert set(value['settings']) == {'anchor_group', 'mode', 'method', 'alignment_sample', 'allow_low',
                                      'minimum_overlap', 'targets'}
     assert value['settings']['method'] == opt.LEGACY
     assert value['layout'] == groups.layout_for(base)

@@ -122,6 +122,35 @@ def revision(store, task_id):
     return store.get_task(task_id)['revision']
 
 
+@pytest.mark.parametrize(('number', 'method'), [
+    (1, opt.OPTIMIZED), (4, opt.LEGACY), (5, opt.FIXED_A), (11, opt.OPTIMIZED)])
+def test_selected_standard_group_survives_prediction_and_storage(store, curves, number, method):
+    from group_measurement_report import select_measurements
+    measured = gt.model_spectrum(api, curves, ANCHOR)
+    options = dict(anchor_group=number, alignment_sample=57, confirmed=True)
+    if method == opt.LEGACY:
+        batch = gt.predict_groups(api, curves, measured, measured, ANCHOR, mode=gt.MATLAB_MODE, **options)
+    else:
+        batch = opt.predict_optimized(api, curves, measured, measured, ANCHOR, method=method, **options)
+    channels = groups.get_group(batch, number).channels
+    assert tuple(c.suggested for c in channels) == ANCHOR
+    assert all(c.ratio == 1 for c in channels)
+    assert f'第{number}组' in batch.anchor_comparison.reference_name
+    if method == opt.OPTIMIZED:
+        assert batch.optimization.targets[number-1] == 1
+    if method == opt.FIXED_A:
+        assert batch.groups[2].channels[0].suggested == GROUP_CHANNELS[0][3][2]
+    batch = groups.extend_batch(api, batch, 'before', (None,))
+    task = attach(store, batch)
+    assert service.template_for(store.get_batch(task['id']))['settings']['anchor_group'] == number
+    assert store.latest_acquisition(task['id'], 3) == (None, '')
+    assert store.latest_acquisition(task['id'], number) == (None, 'anchor')
+    store.confirm(task['id'], number, revision(store, task['id']), expected_token='anchor')
+    assert [(r['id'], r['number']) for r in store.summaries(task['id']) if r['status'] == '已确认'] == [(number, number+1)]
+    rows = select_measurements(api, batch, ())
+    assert [(r.number, r.actual) for r in rows if r.measured is not None] == [(number, ANCHOR)]
+
+
 def commit(store, task_id, record, draft=None):
     return store.commit_measurement(task_id, record, revision(store, task_id),
                                     {} if draft is None else draft)

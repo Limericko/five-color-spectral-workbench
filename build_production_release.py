@@ -13,7 +13,7 @@ import sys
 from package_integrity import write_distribution
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2026.11.24.2-RC26'
+VERSION = '2026.11.30.1-RC32'
 
 
 def run(command, log, env, **kwargs):

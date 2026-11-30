@@ -175,6 +175,16 @@ def _decode_text(raw: bytes) -> str:
             return raw.decode(encoding)
         except UnicodeDecodeError:
             continue
+    # Some OHSP exports append binary instrument-identification bytes to
+    # the model field. Only discard that suffix; decode the rest strictly.
+    header, newline, body = raw.partition(b'\n')
+    model = re.fullmatch(rb'(' + '类型,OHSP'.encode('gb18030') +
+                         rb'[A-Za-z0-9_-]+)[\x00-\x08][^,\r\n]*\r?', header)
+    if model and newline:
+        try:
+            return (model[1] + newline + body).decode('gb18030')
+        except UnicodeDecodeError:
+            pass
     raise ValueError('无法识别文件编码，请另存为 UTF-8 或 GB18030 文本。')
 
 
@@ -343,6 +353,14 @@ def _spectrum_metadata(rows, column):
                 unit = match.group()
             elif re.search(r'counts|计数|a\.u\.', text, flags=re.I):
                 unit = 'counts/a.u.'
+    # Workbench OHSP exports before RC27 used the same database samples
+    # but did not yet write an explicit unit row.
+    if (not unit and ('来源', 'OHSP 实测') in metadata
+            and not any('单位' in key for key, _ in metadata)):
+        fields = dict(metadata)
+        if (fields.get('波长(nm)') == '光谱值（数据库原值）'
+                or fields.get('采集类型') in ('单路标定', '五色基底')):
+            unit = 'counts/a.u.'
     return unit, tuple(metadata)
 
 

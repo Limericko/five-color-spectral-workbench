@@ -9,6 +9,23 @@ import production_service as service
 from test_production_store import ANCHOR, base, curves, write_spectrum
 
 
+def test_vendor_model_binary_suffix_leaves_spectrum_bytes_strict():
+    import spectral_core as api
+    raw = '类型,OHSP350MU'.encode('gb18030') + b'\x01\xdc\x05OHS\r\n'
+    data = '波长(nm),强度\r\n390,0.0042\r\n'.encode('gb18030')
+    assert api._decode_text(raw + data).splitlines() == ['类型,OHSP350MU', '波长(nm),强度', '390,0.0042']
+    with pytest.raises(ValueError, match='编码'):
+        api._decode_text(raw + data + b'391,\xff\r\n')
+
+
+def test_only_workbench_ohsp_exports_inherit_legacy_raw_unit():
+    import spectral_core as api
+    rows = [['来源', 'OHSP 实测'], ['采集类型', '单路标定', '单路标定'], ['波长(nm)', 'PWM=100', 'PWM=200']]
+    assert api._spectrum_metadata(rows, 2)[0] == 'counts/a.u.'
+    assert api._spectrum_metadata(rows[1:], 2)[0] == ''
+    assert api._spectrum_metadata([*rows, ['强度单位', 'mW/nm', 'mW/nm']], 2)[0] == 'mW/nm'
+
+
 def csv_file(tmp_path, base, header, *, columns=1, name='scan.csv'):
     path = tmp_path / name
     spectrum = base.anchor_measured

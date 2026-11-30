@@ -41,7 +41,7 @@ def _backup(path):
             record = latest.get((batch.identity, group))
             if record is not None:
                 spectrum, actual = record.measured, record.actual_levels
-            elif group == 3:
+            elif group == batch.anchor_group:
                 spectrum, actual = batch.anchor_measured, batch.anchor_levels
             else:
                 continue
@@ -65,7 +65,7 @@ def task_readings(store, task_id):
         record, token = store.latest_acquisition(task_id, group)
         if record is not None:
             spectrum, actual = record.measured, record.actual_levels
-        elif token == 'anchor' and group == 3:
+        elif token == 'anchor' and group == batch.anchor_group:
             spectrum, actual = batch.anchor_measured, batch.anchor_levels
         else:
             continue

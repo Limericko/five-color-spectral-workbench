@@ -5,7 +5,7 @@ from pathlib import Path
 
 from calibration_groups import GROUP_CHANNELS
 import group_transfer as gt
-from group_optimization import OptimizationInfo, GroupFit, Refinement, LEGACY, DEFAULT_TARGETS
+from group_optimization import OptimizationInfo, GroupFit, Refinement, LEGACY, DEFAULT_TARGETS, rebase_targets
 from runtime_support import FileSnapshot
 from session_store import MAX_BYTES, load_document, validate_state
 
@@ -128,7 +128,8 @@ def _archive_state(doc, api, defaults):
             (standard,anchor,*(s for _,c in curves for s in c.spectra)) if s.input_file))
         batch = gt.TransferBatch(item['identity'],item['created_at'],item['mode'],
             tuple(item['anchor_levels']),standard,anchor,comparison(item['anchor_comparison']),
-            tuple(curves),groups,snapshots,info(item.get('optimization'),OptimizationInfo),refinements)
+            tuple(curves),groups,snapshots,info(item.get('optimization'),OptimizationInfo),refinements,
+            anchor_group=item.get('anchor_group', gt.ANCHOR_GROUP))
         batches.append(batch)
         drafts[batch.identity] = {}
         for r in item['measurements']:
@@ -165,11 +166,13 @@ def batch_inputs(batch, defaults):
     for prefix,s in (('transfer_standard',batch.standard),('transfer_anchor',batch.anchor_measured)):
         inputs[prefix+'_path'] = s.input_file.path if s.input_file else ''
         inputs[prefix+'_column'] = dict(s.metadata).get('选择的强度列','')
+    if 'transfer_anchor_group' in defaults:
+        inputs['transfer_anchor_group'] = batch.anchor_group
     inputs['transfer_mode'] = batch.mode
     inputs['transfer_alignment_sample'] = str(batch.anchor_comparison.alignment_sample or 299)
     inputs['transfer_method'] = batch.optimization.method if batch.optimization else LEGACY
     inputs['transfer_output_targets'] = (','.join(map(str,batch.optimization.targets))
-        if batch.optimization and batch.optimization.targets else DEFAULT_TARGETS)
+        if batch.optimization and batch.optimization.targets else rebase_targets(DEFAULT_TARGETS, batch.anchor_group))
     inputs['transfer_allow_low'] = batch.optimization.allow_low if batch.optimization else False
     inputs['transfer_minimum_overlap'] = str(batch.optimization.minimum_overlap if batch.optimization else 90)
     return inputs

@@ -22,8 +22,9 @@ class ChannelConsistencyDialog(QDialog):
     capture_requested = Signal(int)
     refresh_requested = Signal()
 
-    def __init__(self, data, parent=None):
+    def __init__(self, data, parent=None, *, anchor_group=None):
         super().__init__(parent)
+        self.anchor_group = anchor_group
         self.setWindowTitle('各路峰高')
         fit_window(self, 940, 800)
         layout = QVBoxLayout(self)
@@ -31,7 +32,7 @@ class ChannelConsistencyDialog(QDialog):
         self.mode = ComboBox()
         self.mode.addItems(['混光实测 · 对齐峰高', '单路标定 · 原始峰高'])
         bar.addWidget(self.mode)
-        bar.addWidget(label('共用第 3 组标准谱 · 峰高容差 ±1%'))
+        bar.addWidget(label(f'原第{anchor_group}组标准谱 · 峰高容差 ±1%' if anchor_group else '标准谱 · 峰高容差 ±1%'))
         bar.addStretch()
         self.numeric_only = QCheckBox('仅比较数值')
         bar.addWidget(self.numeric_only)
@@ -117,7 +118,7 @@ class ChannelConsistencyDialog(QDialog):
         if selection in self.ids:
             row = self.ids.index(selection)
         else:
-            row, col = self.ids.index(3) if 3 in self.ids else 0, 0
+            row, col = self.ids.index(self.anchor_group) if self.anchor_group in self.ids else 0, 0
         counts = dict.fromkeys(('合格', '不合格', '待判定'), 0)
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(self.ids))
@@ -163,7 +164,7 @@ class ChannelConsistencyDialog(QDialog):
             self.detail.setText(f'第{self.numbers[group]}组 · {measured.reason}')
             self.plot.canvas.clear()
             return
-        names = [('标准', '第3组标准谱', reference, '#304d61'),
+        names = [('标准', '标准谱', reference, '#304d61'),
                  ('实测', f'实测第{self.numbers[group]}组', measured, '#19877d')]
         lines, details, keys = [], [], []
         units = set()

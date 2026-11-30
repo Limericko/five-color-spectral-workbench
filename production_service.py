@@ -106,6 +106,7 @@ def prepare_batch(values, template=None, *, layout=None):
     _require_acquisition(measured, '本台匹配基准')
     check_mixed_levels(measured, values['actual'])
     settings = template['settings'] if template else values['settings']
+    anchor_group = settings.get('anchor_group', gt.ANCHOR_GROUP)
     method = settings.get('method', opt.FIXED_A)
     frozen_standard = replace(standard, input_file=None) if template else standard
     if method == opt.LEGACY:
@@ -113,17 +114,17 @@ def prepare_batch(values, template=None, *, layout=None):
             api, calibration, frozen_standard, measured, values['actual'],
             mode=settings.get('mode', gt.MATLAB_MODE),
             alignment_sample=settings.get('alignment_sample', 299),
-            confirmed=values['confirmed'])
+            anchor_group=anchor_group, confirmed=values['confirmed'])
     else:
         # Published standard lives in its immutable template snapshot. Its old
         # filesystem location may legitimately have moved between releases.
         batch = opt.predict_optimized(
             api, calibration, frozen_standard, measured, values['actual'],
-            targets=settings.get('targets', opt.DEFAULT_TARGETS),
+            targets=settings.get('targets'),
             alignment_sample=int(settings.get('alignment_sample', 299)),
             allow_low=bool(settings.get('allow_low', False)),
             minimum_overlap=float(settings.get('minimum_overlap', 90)),
-            confirmed=values['confirmed'], method=method)
+            anchor_group=anchor_group, confirmed=values['confirmed'], method=method)
     if layout is None and template:
         layout = template.get('layout')
     if layout:
@@ -171,19 +172,19 @@ def template_for(batch):
     from custom_groups import layout_for
     optimization = batch.optimization
     return dict(standard=batch.standard, layout=layout_for(batch), settings=dict(
-        mode=batch.mode, method=optimization.method if optimization else opt.LEGACY,
+        anchor_group=batch.anchor_group, mode=batch.mode, method=optimization.method if optimization else opt.LEGACY,
         alignment_sample=batch.anchor_comparison.alignment_sample or 299,
         allow_low=optimization.allow_low if optimization else False,
         minimum_overlap=optimization.minimum_overlap if optimization else 90,
         targets=','.join(map(str, optimization.targets)) if optimization and optimization.targets
-        else opt.DEFAULT_TARGETS))
+        else opt.rebase_targets(opt.DEFAULT_TARGETS, batch.anchor_group)))
 
 
 def legacy_defaults():
     inputs = dict(combined_path='', target_path='', measured_path='', target_column_var='',
                   measured_column_var='', allow_unit_mismatch_var=False, calibration_levels_var='',
                   transfer_standard_path='', transfer_standard_column='', transfer_anchor_path='',
-                  transfer_anchor_column='', transfer_mode=gt.MATLAB_MODE,
+                  transfer_anchor_column='', transfer_anchor_group=gt.ANCHOR_GROUP, transfer_mode=gt.MATLAB_MODE,
                   transfer_alignment_sample='299', transfer_method=opt.FIXED_A,
                   transfer_output_targets=opt.DEFAULT_TARGETS, transfer_allow_low=False,
                   transfer_minimum_overlap='90', calibration_paths={})

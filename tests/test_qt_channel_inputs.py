@@ -58,3 +58,15 @@ def test_preparation_calibration_rows_and_paste(app, monkeypatch):
     assert form.levels.error.text()
     assert form.values()['actual'] == ('4095', '0', '123', '456', '789')
     form.close()
+
+
+def test_vertical_level_inputs_suggestion_click_and_focus(app):
+    fields = LevelInputs(orientation='vertical')
+    fields.show()
+    app.processEvents()
+    fields.set_suggestions((100, 200, 300, 400, 500))
+    # Clicking a suggestion label fills only that channel's input.
+    sug = fields._suggestion_by_key['green']
+    QTest.mouseClick(sug, Qt.MouseButton.LeftButton)
+    assert fields.values() == ('', '', '300', '', '')
+    fields.close()

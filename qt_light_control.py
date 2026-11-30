@@ -6,6 +6,7 @@ from threading import Event
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QLineEdit
 from serial.tools.list_ports import comports
+from production_usb import instrument_port
 
 from production_light import DEFAULT_TABLE, KNOWN_DEVICES, SOFT_ON, STANDBY, LightWriteError, connect_light, level_frame, read_table, write_frame
 from qt_components import ComboBox, LevelInputs, TaskRunner, button, highlight_button, label
@@ -13,6 +14,7 @@ from qt_components import ComboBox, LevelInputs, TaskRunner, button, highlight_b
 
 class LightControl(QDialog):
     progress = Signal(str)
+    connection_changed = Signal()
 
     def __init__(self, window, *, title='', received=None, initial=(), state=None, basis=False,
                  locked=(), device=None, close_on_capture=False):
@@ -99,6 +101,8 @@ class LightControl(QDialog):
         previous = self.ports.currentData() or self.window.store.preference('light_port', '')
         self.ports.clear()
         for info in sorted(comports()):
+            if instrument_port(info):
+                continue
             self.ports.addItem(f'{info.device} · {info.description}', info.device)
         idx = self.ports.findData(previous)
         self.ports.setCurrentIndex(idx if idx >= 0 or self.ports.count() != 1 else 0)
@@ -125,6 +129,7 @@ class LightControl(QDialog):
         if self.port:
             self.port.close()
         self.port = self.table = None
+        self.connection_changed.emit()
         self.sn = ''
         self.device.setText('尚未连接')
 
@@ -215,6 +220,7 @@ class LightControl(QDialog):
         levels = parse_levels(values)
         device = self.device_id.text().strip()
         try:
+            database, usb_port = w.ohsp.capture_source()
             folder, metadata = w.ohsp.acquisition_target(self.sn, device, levels)
         except ValueError as exc:
             self.status.setText(str(exc))
@@ -227,10 +233,10 @@ class LightControl(QDialog):
         self.capture_state = self.target_state() if self.target_state else None
         self.captured_levels = levels
         self.stop_capture.clear()
-        args = (self.port, self.table, w.ohsp.path, folder,
+        args = (self.port, self.table, database, folder,
                 'basis' if self.basis else 'anchor', levels, self.stop_capture, self.progress.emit)
         pending = w.ohsp.pending
-        self.runner.submit('下发采集', lambda: acquire(*args, title=title, metadata=metadata, pending=pending))
+        self.runner.submit('下发采集', lambda: acquire(*args, title=title, metadata=metadata, pending=pending, usb_port=usb_port))
         self.sync()
 
     def send_levels(self):
@@ -288,6 +294,7 @@ class LightControl(QDialog):
                 self.status.setText('光源已更换，请重新连接后调试。')
         elif action == '连接光源':
             self.port, self.sn = result
+            self.connection_changed.emit()
             self.device.setText(f'{self.port.port} · {self.sn}')
             try:
                 self.table = read_table(DEFAULT_TABLE) if self.sn in KNOWN_DEVICES else None

@@ -37,7 +37,7 @@ def current_measurement(batch, number, records, *, with_token=False):
         record = rows[-1]
         return (record.measured, record.actual_levels, record.comparison,
                 record_signature(record) if with_token else '')
-    if number == 3:
+    if number == batch.anchor_group:
         return batch.anchor_measured, batch.anchor_levels, batch.anchor_comparison, 'anchor'
     return None, (), None, ''
 

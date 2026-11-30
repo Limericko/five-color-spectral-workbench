@@ -1,4 +1,4 @@
-"""Reference group 3 -> DUT levels using an explicit reference-linear assumption."""
+"""Selected reference group -> DUT levels using an explicit reference-linear assumption."""
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +28,12 @@ def frozen_array(values):
 def spectrum_snapshot(spectrum):
     return replace(spectrum, wavelengths=frozen_array(spectrum.wavelengths),
                    intensities=frozen_array(spectrum.intensities))
+
+
+def validate_anchor_group(number):
+    if type(number) is not int or not 1 <= number <= 11:
+        raise ValueError('标准谱所属组须为原始第1至11组。')
+    return number
 
 
 def parse_levels(values):
@@ -152,6 +158,10 @@ class TransferBatch:
     snapshots: tuple
     optimization: object = None
     refinements: tuple = ()
+    anchor_group: int = ANCHOR_GROUP
+
+    def __post_init__(self):
+        validate_anchor_group(self.anchor_group)
 
 
 @dataclass(frozen=True)
@@ -220,7 +230,7 @@ def _shape_points(curve):
     return points.T
 
 
-def _shape_channels(calibration, actual, index):
+def _shape_channels(calibration, actual, index, anchor_group=ANCHOR_GROUP):
     """Find all five responses at one common output scale, without per-channel clipping."""
     data = []
     for (key, alias, _, reference), anchor in zip(GROUP_CHANNELS, actual):
@@ -231,7 +241,7 @@ def _shape_channels(calibration, actual, index):
         present = float(np.interp(anchor, pwm, peaks))
         if present <= 0:
             raise ValueError(f'{alias}基准输出为零，无法建立比例。')
-        ratio = reference[index]/reference[ANCHOR_GROUP-1]
+        ratio = reference[index]/reference[anchor_group-1]
         data.append((key, alias, reference[index], anchor, ratio, pwm, peaks, present*ratio))
     scale = min(1., *(float(max(item[6])/item[7]) for item in data))
     result = []
@@ -302,9 +312,10 @@ def _channel_suggestion(api, curve, key, alias, reference, anchor, ratio):
 
 
 def predict_groups(api, calibration, standard, measured, actual_levels, *, mode, confirmed=False,
-                   alignment_sample=299):
+                   alignment_sample=299, anchor_group=ANCHOR_GROUP):
+    validate_anchor_group(anchor_group)
     if not confirmed:
-        raise ValueError('请确认第3组匹配记录，并明确接受标准端比例假设。')
+        raise ValueError(f'请确认第{anchor_group}组匹配记录，并明确接受标准端比例假设。')
     actual = parse_levels(actual_levels)
     if not any(actual):
         raise ValueError('五路全为0不能建立匹配基准。')
@@ -317,15 +328,15 @@ def predict_groups(api, calibration, standard, measured, actual_levels, *, mode,
     snapshots = tuple(dict.fromkeys(s for s in
         (standard.input_file, measured.input_file, *(c.input_file for _, c in curves)) if s))
     verify_snapshots(snapshots)
-    comparison = compare_spectra(api, standard, measured, mode, '真实标准第3组',
+    comparison = compare_spectra(api, standard, measured, mode, f'真实标准第{anchor_group}组',
                                  alignment_sample=alignment_sample)
     calibration = dict(curves)
     groups = []
     for index in range(11):
         channels, scale = [], 1.0
         for (key, alias, _, reference), anchor in zip(GROUP_CHANNELS, actual):
-            ratio = reference[index] / reference[ANCHOR_GROUP-1]
-            if index == ANCHOR_GROUP-1:
+            ratio = reference[index] / reference[anchor_group-1]
+            if index == anchor_group-1:
                 curve = calibration[key]
                 note = '保留已确认实际档位，不反查'
                 if curve.response_error and mode != MATLAB_MODE:
@@ -335,8 +346,8 @@ def predict_groups(api, calibration, standard, measured, actual_levels, *, mode,
             elif mode != MATLAB_MODE:
                 channels.append(_channel_suggestion(
                     api, calibration[key], key, alias, reference[index], anchor, ratio))
-        if mode == MATLAB_MODE and index != ANCHOR_GROUP-1:
-            channels, scale = _shape_channels(calibration, actual, index)
+        if mode == MATLAB_MODE and index != anchor_group-1:
+            channels, scale = _shape_channels(calibration, actual, index, anchor_group)
         predicted, note, shape_comparison = None, '', None
         if all(c.suggested is not None for c in channels):
             try:
@@ -349,14 +360,14 @@ def predict_groups(api, calibration, standard, measured, actual_levels, *, mode,
         if mode == MATLAB_MODE and predicted is not None:
             try:
                 shape_comparison = compare_spectra(
-                    api, standard, predicted, mode, '第3组标准谱形（共用参考）',
+                    api, standard, predicted, mode, f'第{anchor_group}组标准谱形（共用参考）',
                     alignment_sample=comparison.alignment_sample)
             except ValueError as exc:
                 note += ' 预测谱形暂不可比较：' + str(exc)
         groups.append(TransferGroup(index+1, tuple(channels), predicted, note, scale, shape_comparison))
     verify_snapshots(snapshots)
     return TransferBatch(uuid.uuid4().hex, datetime.now().isoformat(timespec='seconds'), mode,
-                         actual, standard, measured, comparison, curves, tuple(groups), snapshots)
+                         actual, standard, measured, comparison, curves, tuple(groups), snapshots, anchor_group=anchor_group)
 
 
 def validate_saved_reference(api, batch):
@@ -364,7 +375,7 @@ def validate_saved_reference(api, batch):
     from session_store import validate_state
     validate_state(dict(inputs={}, batches=(batch,), records=(), drafts={}), api)
     compare_spectra(api, batch.standard, batch.anchor_measured, batch.mode,
-                    '真实标准第3组',
+                    f'真实标准第{batch.anchor_group}组',
                     alignment_sample=batch.anchor_comparison.alignment_sample or 299)
     for _, curve in batch.curves:
         if not curve.spectra or not all(isinstance(s, api.Spectrum) for s in curve.spectra):
@@ -379,9 +390,9 @@ def measurement_sources(batch, measured, *, use_saved_reference=False):
 
 def compare_group_spectrum(api, batch, group, measured, mode):
     number = group.number
-    if number == ANCHOR_GROUP or mode == MATLAB_MODE:
+    if number == batch.anchor_group or mode == MATLAB_MODE:
         reference = batch.standard
-        title = '真实标准第3组' if number == ANCHOR_GROUP else '第3组标准谱形（共用参考）'
+        title = f'真实标准第{batch.anchor_group}组' if number == batch.anchor_group else f'第{batch.anchor_group}组标准谱形（共用参考）'
     else:
         reference, title = group.predicted, '本组建议档位的单路叠加模型'
     if reference is None:
@@ -404,8 +415,8 @@ def record_measurement(api, batch, number, measured, actual_levels, *, use_saved
         comparison = compare_group_spectrum(api, batch, group, measured, mode)
     except ValueError as exc:
         note = str(exc)
-    if number != ANCHOR_GROUP:
-        note += (' 共用第3组标准只看谱形，不代表本组标准亮度。' if mode == MATLAB_MODE
+    if number != batch.anchor_group:
+        note += (f' 共用第{batch.anchor_group}组标准只看谱形，不代表本组标准亮度。' if mode == MATLAB_MODE
                  else ' 无本组真实标准；模型一致性不是标准符合性。')
     if not follows:
         note += ' 实际档位与建议不同（或建议不完整），本次不是按完整建议的验证。'
@@ -445,7 +456,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
     with tempfile.TemporaryDirectory(prefix='.group_transfer_', dir=parent) as temporary:
         staging = Path(temporary) / destination.name
         staging.mkdir()
-        manifest = dict(version=APP_VERSION, assumption='各批次方法和假设见batches；仅第3组有真实标准',
+        manifest = dict(version=APP_VERSION, assumption='各批次方法和假设见batches；每个批次仅基准组有真实标准',
                         active_id=active_id, batches=[])
         if production is not None:
             from session_store import encode
@@ -476,7 +487,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
                     channels = display_channels(group.channels)
                     writer.writerow([display_number(batch,group.number), *(c.suggested for c in channels),
                         *(c.reference for c in channels),
-                        '原第3组已确认基准' if group.number == 3 else '待实测' if group.complete else '目标未达/不可用',
+                        f'原第{batch.anchor_group}组已确认基准' if group.number == batch.anchor_group else '待实测' if group.complete else '目标未达/不可用',
                         comparison_mode(batch,group.number), '；'.join([*(f'{c.alias}：{c.note}' for c in channels
                                             if c.suggested is None),
                                             *([group.model_note] if not group.complete else [])]), group.output_scale,
@@ -494,7 +505,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
             array_names = ('aa', 'bb_r', 'bb_g', 'bb_b', 'bb_uv')
             aliases = '/'.join(DISPLAY_ALIASES)
             lines = [f'% 预测建议，尚待实测；顺序{aliases}，索引对应显示组1至{len(batch.groups)}。',
-                     f'% 第{display_number(batch,3)}组为原第3组基准；NaN表示无建议，不能作为设备指令。']
+                     f'% 第{display_number(batch,batch.anchor_group)}组为原第{batch.anchor_group}组基准；NaN表示无建议，不能作为设备指令。']
             for index, name in display_channels(enumerate(array_names)):
                 values = [str(g.channels[index].suggested) if g.complete and g.channels[index].suggested is not None
                           else 'NaN' for g in batch.groups]
@@ -502,7 +513,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
             (folder/f'{caption}建议数组.m').write_text('\n'.join(lines)+'\n', encoding='utf-8')
             with (folder/f'{caption}建议档位.csv').open('w', encoding='utf-8-sig', newline='') as handle:
                 writer = csv.writer(handle)
-                writer.writerow(['组', '通道', '标准参考PWM', '基准实际PWM（原第3组）', '标准比例',
+                writer.writerow(['组', '通道', '标准参考PWM', f'基准实际PWM（原第{batch.anchor_group}组）', '标准比例',
                                  '期望峰值', '诊断/建议PWM', '整数档位峰值', '状态', '比较口径','建议可用'])
                 for group in batch.groups:
                     for c in display_channels(group.channels):
@@ -531,9 +542,9 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
                         writer.writerow([alias, value])
                     writer.writerow(['波长(nm)', spectrum.unit or '未知量纲'])
                     writer.writerows(zip(spectrum.wavelengths, spectrum.intensities))
-            write_spectrum('标准第03组.csv', batch.standard,
-                           tuple(x[3][2] for x in GROUP_CHANNELS), '真实标准第3组')
-            write_spectrum(f'第{display_number(batch,3):02d}组匹配基准实测.csv', batch.anchor_measured, batch.anchor_levels, '已确认匹配基准实测')
+            write_spectrum(f'标准第{batch.anchor_group:02d}组.csv', batch.standard,
+                           tuple(x[3][batch.anchor_group-1] for x in GROUP_CHANNELS), f'真实标准第{batch.anchor_group}组')
+            write_spectrum(f'第{display_number(batch,batch.anchor_group):02d}组匹配基准实测.csv', batch.anchor_measured, batch.anchor_levels, '已确认匹配基准实测')
             for group in batch.groups:
                 write_spectrum(f'第{display_number(batch,group.number):02d}组_预测未实测.csv', group.predicted,
                                tuple(c.suggested for c in group.channels), '单路叠加预测，非标准，未实测')
@@ -557,7 +568,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
             manifest['batches'].append(dict(
                 identity=batch.identity, created_at=batch.created_at, mode=batch.mode,
                 group_count=len(batch.groups), group_order=[g.number for g in batch.groups],
-                anchor_group=3, anchor_display_number=display_number(batch,3),
+                anchor_group=batch.anchor_group, anchor_display_number=display_number(batch,batch.anchor_group),
                 assumption=(('固定各组橙光，仅联合优化R/G/B/UV；面积仅展示，非标准十一组亮度'
                              if batch.optimization.fixed_orange else
                              '待调端自定义谱面积梯度；实测校正全谱优化，非标准十一组亮度')
@@ -600,7 +611,7 @@ def export_transfer_session(parent, batches, records, *, active_id=None, product
         (staging/'导出状态.txt').write_text(
             '导出完成。\n预测方法与假设见各批次完整记录；新优化梯度不是标准各组亮度。\n'
             '目标未达组仅供诊断，MATLAB数组为NaN；小步调优未经过新实测。\n'
-            '仅第3组具有真实标准。原始快照与现存源文件状态见完整记录.json。\n',
+            '仅所选基准组具有真实标准。原始快照与现存源文件状态见完整记录.json。\n',
             encoding='utf-8')
         staging.replace(destination)
     return destination

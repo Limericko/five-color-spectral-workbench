@@ -1,7 +1,7 @@
 """History browser and template controls; parent application owns commands."""
 from PySide6.QtCore import Signal, QTimer
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QCheckBox
-from qt_components import label, button, WrapLayout, ComboBox as QComboBox
+from qt_components import label, button, card, WrapLayout, ComboBox as QComboBox
 from qt_models import SummaryModel, table
 
 
@@ -33,13 +33,18 @@ class HistoryPage(QWidget):
         super().__init__(parent)
         self.store, self.offset = store, 0
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         heading = QHBoxLayout()
         heading.addWidget(label('历史记录', role='title'), 1)
         heading.addWidget(button('导入旧记录…', self.import_requested.emit))
         heading.addWidget(button('备份记录库…', self.backup_requested.emit))
         heading.addWidget(button('恢复备份…', self.restore_requested.emit))
         layout.addLayout(heading)
-        filters = QHBoxLayout()
+        filter_card = card('card')
+        filters = QHBoxLayout(filter_card)
+        filters.setContentsMargins(10, 8, 10, 8)
+        filters.setSpacing(8)
         self.search = QLineEdit()
         self.search.setPlaceholderText('光源编号 / 机箱编号 / 工单 / 日期')
         self.search.setAccessibleName('搜索历史记录')
@@ -50,7 +55,7 @@ class HistoryPage(QWidget):
         filters.addWidget(self.status)
         filters.addWidget(button('刷新', self.refresh))
         filters.addWidget(button('导入的准备草稿…', self.recovery_requested.emit))
-        layout.addLayout(filters)
+        layout.addWidget(filter_card)
         self.model = SummaryModel((
             ('device', '光源编号'), ('run_number', '轮次'), ('identifier', '机箱编号 / 旧产品'),
             ('work_order', '工单'), ('updated_at', '更新时间'), ('status', '记录状态')))
@@ -141,31 +146,57 @@ class EngineeringPage(QWidget):
     batch_compare_requested = Signal()
     green_tuning_requested = Signal()
     export_requested = Signal()
+    theme_changed = Signal(str)
 
     def __init__(self, store, parent=None):
         super().__init__(parent)
         self.store = store
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         row = QHBoxLayout()
         row.addWidget(label('模板与工程', role='title'), 1)
+        row.addWidget(label('外观主题', role='muted'))
+        self.theme_choice = QComboBox()
+        self.theme_choice.addItem('精密光学浅色', 'light')
+        self.theme_choice.addItem('暗房实验深色', 'dark')
+        current_theme = store.preference('theme', 'light')
+        self.theme_choice.setCurrentIndex(max(0, self.theme_choice.findData(current_theme)))
+        self.theme_choice.currentIndexChanged.connect(self._change_theme)
+        row.addWidget(self.theme_choice)
         self.reduced_motion = QCheckBox('减少动效')
         self.reduced_motion.setChecked(bool(store.preference('reduced_motion', False)))
         self.reduced_motion.toggled.connect(lambda value: store.set_preference('reduced_motion', value))
         row.addWidget(self.reduced_motion)
         layout.addLayout(row)
+        tools_card = card('card')
+        tools_card_layout = QVBoxLayout(tools_card)
+        tools_card_layout.setContentsMargins(12, 10, 12, 10)
+        tools_card_layout.setSpacing(8)
+        tools_card_layout.addWidget(label('工程分析与独立工具', role='sectionTitle'))
         tools = QWidget()
-        row = WrapLayout(tools)
-        row.addWidget(button('单组分析…', self.analysis_requested.emit))
-        row.addWidget(button('多批次光谱对比…', self.batch_compare_requested.emit))
-        row.addWidget(button('逐组调绿峰…', self.green_tuning_requested.emit))
-        row.addWidget(button('本台标定谱…', self.calibration_requested.emit))
-        row.addWidget(button('导出建议与记录…', self.export_requested.emit))
-        layout.addWidget(tools)
+        wrap = WrapLayout(tools)
+        for text, tip, signal in (
+            ('单组分析…', '单次实测与标准谱对比及五色理论重建', self.analysis_requested),
+            ('多批次光谱对比…', '同型号多台次谱形叠加与 MATLAB 点号对齐', self.batch_compare_requested),
+            ('逐组调绿峰…', '以混光橙峰为目标只调 G 通道实现双峰等高', self.green_tuning_requested),
+            ('本台标定谱…', '查看五路各组单路标定曲线与通道单调性', self.calibration_requested),
+            ('导出建议与记录…', '导出完整 JSON、CSV 与未提交草稿快照', self.export_requested),
+        ):
+            item = button(text, signal.emit)
+            item.setToolTip(tip)
+            wrap.addWidget(item)
+        tools_card_layout.addWidget(tools)
+        layout.addWidget(tools_card)
         layout.addWidget(label('模板仅保存标准、组配置与比较口径。每台设备独立标定。', role='muted'))
         self.model = SummaryModel((('name', '模板名称'), ('version', '版本'),
                                    ('state', '状态'), ('created_at', '建立时间')))
         self.table = table(self.model)
-        layout.addWidget(self.table, 1)
+        table_card = card('card')
+        table_layout = QVBoxLayout(table_card)
+        table_layout.setContentsMargins(1, 1, 1, 1)
+        table_layout.addWidget(self.table)
+        layout.addWidget(table_card, 1)
         actions = QHBoxLayout()
         self.message = label('', role='muted')
         self.message.setWordWrap(True)
@@ -179,6 +210,11 @@ class EngineeringPage(QWidget):
         layout.addLayout(actions)
         self.table.selectionModel().selectionChanged.connect(self.update_actions)
         self.update_actions()
+
+    def _change_theme(self):
+        theme = self.theme_choice.currentData() or 'light'
+        self.store.set_preference('theme', theme)
+        self.theme_changed.emit(theme)
 
     def refresh(self):
         reload_records(self.table, self.store.templates(published_only=False))

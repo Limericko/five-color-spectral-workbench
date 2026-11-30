@@ -53,7 +53,7 @@ def select_measurements(api, batch, records, *, preserve_saved=False):
         if record is not None:
             actual, measured, saved_at = record.actual_levels, record.measured, record.created_at
             kind = '最后保存实测'
-        elif number == 3:
+        elif number == batch.anchor_group:
             actual, measured, saved_at = batch.anchor_levels, batch.anchor_measured, batch.created_at
             kind = '基准实测（确认时间）'
         else:
@@ -70,7 +70,7 @@ def select_measurements(api, batch, records, *, preserve_saved=False):
             # New production reports opt into the saved-evaluation contract.
             try:
                 comparison = gt.compare_spectra(api, batch.standard, measured, gt.MATLAB_MODE,
-                    '第3组标准谱形（共用参考）', alignment_sample=sample)
+                    f'第{batch.anchor_group}组标准谱形（共用参考）', alignment_sample=sample)
             except ValueError as exc:
                 error = str(exc)
         rows.append(MeasuredGroup(number, actual, measured, saved_at, kind,
@@ -113,7 +113,7 @@ class GroupReport(Report):
             'Title': '分组实测档位与光谱对比报告',
             'Author': '五色光源重建工具',
             'Creator': f'五色光源重建工具 {APP_VERSION}',
-            'Subject': '实际PWM、最后保存实测、与第3组共用标准谱形对比；缺测不填预测',
+            'Subject': '实际PWM、最后保存实测、与共用标准谱形对比；缺测不填预测',
         }) as pdf:
             for index, figure in enumerate(self.pages, 1):
                 self.figure = figure
@@ -148,7 +148,7 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
             8, MUTED, align='right')
     name_width = (RIGHT-LEFT)/2-8 if preserve_saved and job else RIGHT-LEFT
     report.text(LEFT, 731, report.fit('标准：'+source_name(batch.standard), name_width), 9)
-    report.text(LEFT, 710, f'基准第{display_number(batch,3)}组（原第3组） · ' +
+    report.text(LEFT, 710, f'基准第{display_number(batch,batch.anchor_group)}组（原第{batch.anchor_group}组） · ' +
                 ('沿用保存口径' if preserve_saved else '单点对齐谱形'), 9, MUTED)
     notice = source_state(batch, rows) if freshness is None else freshness
     if notice:
@@ -183,7 +183,7 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
     standard_metrics = read_table_metrics({'metadata_rows': batch.standard.metadata})
     for start in range(0, len(rows), 2):
         report.new_page()
-        report.text(LEFT, 810, '实测对比 · ' + ('保存时的参考与口径' if preserve_saved else '原第3组共用标准'),
+        report.text(LEFT, 810, '实测对比 · ' + ('保存时的参考与口径' if preserve_saved else f'原第{batch.anchor_group}组共用标准'),
                     12, ACCENT, 'bold')
         report.text(RIGHT, 789, report.fit(
             f'{light_label} {job["device"]}' if job and job.get('device') else f'批次 {batch.identity[:12]}',
@@ -225,7 +225,7 @@ def build_group_report(api, batch, records, *, exported_at=None, freshness=None,
                 f'   ·   评价 {comparison.wavelengths[0]:g}–{comparison.wavelengths[-1]:g} nm', 9)
             axis = report.figure.add_axes([76/WIDTH, (top-263)/HEIGHT, (RIGHT-76)/WIDTH, 168/HEIGHT])
             axis.plot(comparison.wavelengths, comparison.reference, color=TARGET, lw=1.5,
-                      label=comparison.reference_name if preserve_saved else '原第3组标准谱形')
+                      label=comparison.reference_name if preserve_saved else f'原第{batch.anchor_group}组标准谱形')
             axis.plot(comparison.wavelengths, comparison.candidate, color=MEASURED, ls='--',
                       lw=1.3, label='实测（'+comparison.mode+'）' if preserve_saved else '实测（单点对齐）')
             axis.set_xlabel('波长 / nm', fontsize=8)

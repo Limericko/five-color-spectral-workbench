@@ -64,7 +64,7 @@ def run(app, folder):
     if window.runner.workers or window.batch is None:
         raise RuntimeError('Qt设备读取自检失败：' + window.status.text())
     window.load_group(1)
-    assert '100.00%' in window.metrics.text()
+    assert window.kpi_overlap.text() == '100.00%'
     assert window.levels.values() == tuple(map(str, batch.anchor_levels))
     window.levels.fill_suggestions.click()
     assert window._dirty and window.file.value() == ('', '')

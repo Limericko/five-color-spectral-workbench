@@ -42,6 +42,7 @@ def encode(value):
 
 
 def decode(value, api, schema=SCHEMA):
+    from group_transfer import ANCHOR_GROUP
     types = _types(api)
     field_names = {name: {f.name for f in fields(cls)} for name, cls in types.items()}
 
@@ -53,6 +54,8 @@ def decode(value, api, schema=SCHEMA):
         if set(item) == {'type', 'fields'} and item['type'] in types:
             cls = types[item['type']]
             values = dict(item['fields'])
+            if item['type'] == 'TransferBatch':
+                values.setdefault('anchor_group', ANCHOR_GROUP)
             if schema < 5 and item['type'] == 'TransferGroup':
                 values.setdefault('custom_identity', '')
             if schema == 1:
@@ -229,10 +232,10 @@ def validate_state(state, api):
                 raise ValueError('会话优化信息无效。')
             if batch.optimization.method == FIXED_A:
                 if (batch.optimization.targets or
-                        batch.optimization.fixed_orange != orange_ladder(batch.anchor_levels)):
+                        batch.optimization.fixed_orange != orange_ladder(batch.anchor_levels, batch.anchor_group)):
                     raise ValueError('会话固定橙光档位表无效。')
             elif batch.optimization.method == OPTIMIZED and not batch.optimization.fixed_orange:
-                parse_targets(','.join(map(str,batch.optimization.targets)))
+                parse_targets(','.join(map(str,batch.optimization.targets)), batch.anchor_group)
             else:
                 raise ValueError('会话优化方法无效。')
             if (len(batch.optimization.gains)!=5 or not all(

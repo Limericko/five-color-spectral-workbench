@@ -19,7 +19,7 @@ class PreparationCapture(LightControl):
         self.group_mode = False
         self.inputs.hide()
         self.setWindowTitle('本台准备 · 下发与采集')
-        self.send.setText('下发并启动 OHSP 单测')
+        self.send.setText('下发并采集')
         self.stop_button = button('停止采集', self.cancel_capture)
         self.layout().addWidget(self.stop_button)
         self.form.changed.connect(self.form_changed)
@@ -32,7 +32,7 @@ class PreparationCapture(LightControl):
 
     def field_state(self):
         if self.key == 'anchor':
-            return self.form.levels.values(), self.form.anchor_file.value()
+            return self.form.anchor_group.value(), self.form.levels.values(), self.form.anchor_file.value()
         file, mapping = self.form.calibration[self.key]
         return file.value(), mapping.text()
 
@@ -60,7 +60,7 @@ class PreparationCapture(LightControl):
                     levels = load_calibration_csv(file.value()[0], expected_color=key).column_levels
                 self.levels = levels or column_mapping(key)
                 self.description = next(f'{alias} {color}' for k, alias, color, _ in GROUP_CHANNELS if k == key)
-            self.status.setText('请打开 OHSP，切换为单次测试并确认光源已打开。')
+            self.status.setText('请确认光源已打开，采集方式可在“采集设置”切换。')
         except (OSError, ValueError) as exc:
             self.status.setText(str(exc))
         self.sync()
@@ -95,14 +95,15 @@ class PreparationCapture(LightControl):
         capture = self.window.ohsp
         device = self.window.task['device']
         try:
+            database, usb_port = capture.capture_source()
             folder, metadata = capture.acquisition_target(self.sn, device, self.levels if self.key == 'anchor' else ())
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        args = (self.port, self.table, capture.path, folder, self.key, self.levels)
+        args = (self.port, self.table, database, folder, self.key, self.levels)
         pending = capture.pending
         self.runner.submit('标定采集', lambda: acquire(*args, self.stop, self.progress.emit,
-                                                   metadata=metadata, pending=pending))
+                                                   metadata=metadata, pending=pending, usb_port=usb_port))
         self.sync()
 
     def finished_io(self, action, result, error):

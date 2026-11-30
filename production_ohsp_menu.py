@@ -2,6 +2,7 @@
 import ctypes as C
 from ctypes import wintypes as W
 from pathlib import Path
+from production_ohsp import install_path
 
 
 def single_test_target(database):
@@ -25,7 +26,7 @@ def single_test_target(database):
     open_process = api(kernel, 'OpenProcess', W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
     image = api(kernel, 'QueryFullProcessImageNameW', W.BOOL, W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD))
     close = api(kernel, 'CloseHandle', W.BOOL, W.HANDLE)
-    expected = Path(database).resolve().parent.parent / 'OHSP.exe'
+    expected = install_path(database).parent.parent / 'OHSP.exe'
     matches = []
 
     @callback

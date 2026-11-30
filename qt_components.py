@@ -3,11 +3,11 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtCore import (
-    Qt, Signal, QTimer, QObject, QRunnable, Slot, QThreadPool, QSignalBlocker, QSize, QRect, QPointF,
+    Qt, Signal, QTimer, QObject, QRunnable, Slot, QThreadPool, QSignalBlocker, QSize, QRect, QPointF, QEvent,
 )
 from PySide6.QtGui import QIntValidator, QFont, QPainter, QColor, QPolygonF
 from PySide6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QLabel, QLineEdit,
+    QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QLabel, QLineEdit, QFrame,
     QPushButton, QFileDialog, QComboBox, QApplication, QSizePolicy, QListView,
     QStyledItemDelegate, QProxyStyle, QStyle, QButtonGroup, QLayout,
 )
@@ -15,53 +15,341 @@ from PySide6.QtWidgets import (
 from calibration_groups import DISPLAY_CHANNELS, GROUP_CHANNELS, display_channels
 
 CHANNELS = tuple(channel[:3] for channel in GROUP_CHANNELS)
-STYLE = """
-QWidget { font-family: 'Microsoft YaHei UI'; font-size: 13px; color: #243b40; }
-QMainWindow, QDialog { background: #f3f5f5; }
-QLabel#title { font-size: 20px; font-weight: 600; }
-QLabel#muted { color: #52696e; }
-QLabel#error { color: #a73729; }
-QLabel#status { padding: 7px 10px; background: #e8efee; border-radius: 4px; }
-QPushButton { background: #ffffff; border: 1px solid #acbcbe; border-radius: 4px;
- padding: 7px 13px; min-height: 18px; }
-QPushButton:hover { background: #eaf2f1; border-color: #487b77; }
-QPushButton:pressed { background: #cfe2df; }
-QPushButton:focus { border: 2px solid #267f78; padding: 6px 12px; }
-QPushButton:disabled { color: #879698; background: #eef1f1; border-color: #d7dfdf; }
-QPushButton[primary="true"] { background: #236e68; color: white; border-color: #236e68; }
-QPushButton[primary="true"]:hover { background: #185e59; }
-QPushButton[primary="true"]:disabled { background: #b2c5c2; border-color: #b2c5c2; color: #f7f9f9; }
-QPushButton[choice="true"] { padding: 7px 10px; font-weight: 600; }
-QPushButton[choice="true"]:focus { padding: 6px 9px; }
-QPushButton[choice="true"]:checked { background: #236e68; color: white; border-color: #236e68; }
-QPushButton[choice="true"]:checked:hover { background: #185e59; }
-QPushButton[choice="true"]:checked:focus { border-color: #113e39; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #b7c6c8;
- border-radius: 4px; padding: 6px; min-height: 20px; selection-background-color: #236e68; }
-QLineEdit:focus, QComboBox:focus { border: 2px solid #267f78; padding: 5px; }
-QComboBox { padding-right: 26px; }
-QComboBox:focus { padding-right: 25px; }
-QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 22px;
- border-left: 1px solid #d5dfe0; }
-QComboBox::down-arrow { image: none; width: 0px; height: 0px; }
-QComboBox QAbstractItemView { background: white; color: #243b40; border: 1px solid #acbcbe;
- outline: 0; selection-background-color: #236e68; selection-color: white; }
-QComboBox QAbstractItemView::item:selected { background: #236e68; color: white; }
-QLineEdit:read-only { background: #edf2f2; }
-QTabWidget::pane { border: 0px; background: #f3f5f5; }
-QTabBar::tab { padding: 12px 25px; border-bottom: 3px solid transparent; }
-QTabBar::tab:selected { color: #17655f; border-bottom: 3px solid #236e68; font-weight: 600; }
-QTableView { background: white; border: 1px solid #d5dfe0; gridline-color: #edf1f1;
- selection-background-color: #dcece9; selection-color: #174c48; alternate-background-color: #f7f9f9; }
-QHeaderView::section { background: #eaf0ef; padding: 9px 5px; border: 0; font-weight: 500; }
-QHeaderView::section:vertical { padding: 2px 5px; }
-QGroupBox { background: #fff; border: 1px solid #d5dfe0; border-radius: 5px;
- margin-top: 14px; padding: 12px; }
-QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }
-QScrollArea { border: 0; background: transparent; }
-QToolTip { background: #243b40; color: white; border: 0; padding: 5px; }
-QSplitter::handle { background: #e4ebeb; }
+CHANNEL_COLORS = {
+    'red': '#EF4444',
+    'orange': '#F97316',
+    'green': '#22C55E',
+    'blue': '#3B82F6',
+    'violet': '#8B5CF6',
+}
+
+THEME_TOKENS = {
+    'light': {
+        'bg': '#F4F5F7',
+        'surface': '#FFFFFF',
+        'surface_alt': '#F9FAFB',
+        'surface_muted': '#F1F3F6',
+        'border': '#E4E7EC',
+        'border_strong': '#CFD5DE',
+        'text': '#101828',
+        'text_muted': '#667085',
+        'text_disabled': '#98A2B3',
+        'primary': '#0F766E',
+        'primary_hover': '#0B5E57',
+        'primary_pressed': '#084C46',
+        'primary_soft': '#ECFDF8',
+        'primary_border': '#99E0D4',
+        'primary_disabled': '#B7D1CC',
+        'primary_fg': '#FFFFFF',
+        'selection_bg': '#ECFDF8',
+        'selection_fg': '#0F766E',
+        'danger': '#DC2626',
+        'danger_soft': '#FEF2F2',
+        'success': '#16A34A',
+        'success_soft': '#ECFDF3',
+        'warn': '#D97706',
+        'warn_soft': '#FFFAEB',
+        'plot_bg': '#FFFFFF',
+        'plot_grid': '#F2F4F7',
+        'plot_tick': '#667085',
+        'plot_ref': '#1D2939',
+        'plot_meas': '#0F766E',
+        'plot_pred': '#D97706',
+        'tooltip_bg': '#101828',
+        'tooltip_fg': '#FFFFFF',
+    },
+    'dark': {
+        'bg': '#0D1014',
+        'surface': '#151920',
+        'surface_alt': '#1B2029',
+        'surface_muted': '#232934',
+        'border': '#252C37',
+        'border_strong': '#343D4B',
+        'text': '#F2F4F7',
+        'text_muted': '#98A2B3',
+        'text_disabled': '#667085',
+        'primary': '#14B8A6',
+        'primary_hover': '#2DD4BF',
+        'primary_pressed': '#0D9488',
+        'primary_soft': '#142F30',
+        'primary_border': '#1F6A64',
+        'primary_disabled': '#244A47',
+        'primary_fg': '#042F2E',
+        'selection_bg': '#142F30',
+        'selection_fg': '#5EEAD4',
+        'danger': '#F87171',
+        'danger_soft': '#3E1F23',
+        'success': '#4ADE80',
+        'success_soft': '#162F22',
+        'warn': '#FBBF24',
+        'warn_soft': '#362A13',
+        'plot_bg': '#151920',
+        'plot_grid': '#1E242E',
+        'plot_tick': '#98A2B3',
+        'plot_ref': '#93C5FD',
+        'plot_meas': '#2DD4BF',
+        'plot_pred': '#FBBF24',
+        'tooltip_bg': '#232934',
+        'tooltip_fg': '#F2F4F7',
+    },
+}
+
+
+def mono_font(size=12, bold=False):
+    font = QFont('Cascadia Mono', size)
+    if not font.exactMatch():
+        font = QFont('Consolas', size)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    if bold:
+        font.setWeight(QFont.Weight.DemiBold)
+    return font
+
+
+def theme_tokens(theme='light'):
+    """Return design tokens for 'light' (precision optical) or 'dark' (darkroom)."""
+    return THEME_TOKENS.get(theme, THEME_TOKENS['light'])
+
+
+def build_style(theme='light'):
+    """Build the full Qt stylesheet from semantic theme tokens."""
+    t = theme_tokens(theme)
+    return f"""
+QWidget {{ font-family: 'Microsoft YaHei UI'; font-size: 13px; color: {t['text']}; }}
+QMainWindow, QDialog {{ background: {t['bg']}; }}
+QLabel, QCheckBox, QRadioButton {{ color: {t['text']}; }}
+QCheckBox::indicator {{ width: 15px; height: 15px; }}
+QFrame#headerBar {{
+    background: {t['surface']}; border: 0; border-bottom: 1px solid {t['border']};
+}}
+QFrame#footerBar {{
+    background: {t['surface']}; border: 0; border-top: 1px solid {t['border']};
+}}
+QFrame#sidebarPanel {{
+    background: {t['surface']}; border: 0; border-right: 1px solid {t['border']};
+}}
+QFrame#inspectorPanel {{
+    background: {t['surface']}; border: 0; border-left: 1px solid {t['border']};
+}}
+QFrame#navPill {{
+    background: {t['bg']}; border-radius: 8px; border: 0;
+}}
+QFrame#card, QFrame#toolCard {{
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px;
+}}
+QFrame#subtleCard, QFrame#channelRow {{
+    background: {t['surface_alt']}; border: 0; border-radius: 8px;
+}}
+QFrame#channelRow[focused="true"] {{
+    background: {t['surface_muted']};
+}}
+QFrame#divider {{
+    background: {t['border']}; border: 0; max-height: 1px; min-height: 1px;
+}}
+QLabel#title {{ font-size: 16px; font-weight: 700; color: {t['text']}; }}
+QLabel#heroTitle {{ font-size: 20px; font-weight: 700; color: {t['text']}; }}
+QLabel#sectionTitle {{ font-size: 13px; font-weight: 600; color: {t['text']}; }}
+QLabel#kpiLabel {{ font-size: 11px; color: {t['text_muted']}; }}
+QLabel#kpiValue {{ font-size: 15px; font-weight: 700; color: {t['text']}; }}
+QLabel#muted {{ color: {t['text_muted']}; font-size: 12px; }}
+QLabel#error {{ color: {t['danger']}; font-weight: 500; font-size: 12px; }}
+QLabel#status {{
+    padding: 4px 10px; background: {t['surface_alt']}; color: {t['text_muted']};
+    border: 0; border-top: 1px solid {t['border']}; font-size: 12px;
+}}
+QLabel#chip {{
+    padding: 3px 9px; background: {t['surface_alt']}; color: {t['text_muted']};
+    border: 1px solid {t['border']}; border-radius: 6px; font-size: 12px;
+}}
+QLabel[badge="primary"] {{
+    padding: 2px 8px; background: {t['primary_soft']}; color: {t['primary']};
+    border-radius: 5px; font-weight: 600; font-size: 11px;
+}}
+QLabel[badge="success"] {{
+    padding: 2px 8px; background: {t['success_soft']}; color: {t['success']};
+    border-radius: 5px; font-weight: 600; font-size: 11px;
+}}
+QLabel[badge="warn"] {{
+    padding: 2px 8px; background: {t['warn_soft']}; color: {t['warn']};
+    border-radius: 5px; font-weight: 600; font-size: 11px;
+}}
+QLabel[badge="neutral"] {{
+    padding: 2px 8px; background: {t['surface_muted']}; color: {t['text_muted']};
+    border-radius: 5px; font-size: 11px;
+}}
+QPushButton {{
+    background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
+    border-radius: 7px; padding: 5px 11px; min-height: 18px;
+}}
+QPushButton:hover {{ background: {t['surface_muted']}; border-color: {t['primary']}; }}
+QPushButton:pressed {{ background: {t['selection_bg']}; }}
+QPushButton:focus {{ border: 2px solid {t['primary']}; padding: 4px 10px; }}
+QPushButton:disabled {{ color: {t['text_disabled']}; background: {t['surface_alt']}; border-color: {t['border']}; }}
+QPushButton[primary="true"] {{
+    background: {t['primary']}; color: {t['primary_fg']}; border-color: {t['primary']}; font-weight: 600;
+}}
+QPushButton[primary="true"]:hover {{ background: {t['primary_hover']}; border-color: {t['primary_hover']}; }}
+QPushButton[primary="true"]:pressed {{ background: {t['primary_pressed']}; }}
+QPushButton[primary="true"]:disabled {{
+    background: {t['primary_disabled']}; border-color: {t['primary_disabled']}; color: {t['surface']};
+}}
+QPushButton[nav="true"] {{
+    background: transparent; color: {t['text_muted']}; border: 0; border-radius: 6px;
+    padding: 5px 12px; font-size: 12px; font-weight: 500;
+}}
+QPushButton[nav="true"]:hover {{ color: {t['text']}; }}
+QPushButton[nav="true"]:checked {{
+    background: {t['surface']}; color: {t['text']}; font-weight: 600;
+    border: 1px solid {t['border']};
+}}
+QPushButton[ghost="true"] {{
+    background: transparent; color: {t['text_muted']}; border: 0; border-radius: 6px;
+    padding: 4px 8px; font-size: 12px;
+}}
+QPushButton[ghost="true"]:hover {{ background: {t['surface_muted']}; color: {t['text']}; }}
+QPushButton[link="true"] {{
+    background: transparent; color: {t['primary']}; border: 0; border-radius: 5px;
+    padding: 3px 6px; font-size: 12px; font-weight: 600;
+}}
+QPushButton[link="true"]:hover {{ background: {t['primary_soft']}; }}
+QPushButton[link="true"]:disabled {{ color: {t['text_disabled']}; background: transparent; }}
+QPushButton[choice="true"] {{
+    padding: 4px 9px; font-size: 12px; font-weight: 500; border: 1px solid {t['border']};
+    background: {t['surface_alt']}; border-radius: 6px;
+}}
+QPushButton[choice="true"]:focus {{ padding: 3px 8px; }}
+QPushButton[choice="true"]:checked {{
+    background: {t['primary']}; color: {t['primary_fg']}; border-color: {t['primary']}; font-weight: 600;
+}}
+QPushButton[choice="true"]:checked:hover {{ background: {t['primary_hover']}; }}
+QPushButton[chip="true"] {{
+    background: {t['bg']}; border: 0; border-radius: 6px;
+    padding: 4px 10px; font-size: 12px; color: {t['text_muted']};
+}}
+QPushButton[chip="true"]:hover {{ background: {t['surface_muted']}; color: {t['text']}; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
+    background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
+    border-radius: 7px; padding: 5px 8px; min-height: 20px; selection-background-color: {t['primary']};
+    selection-color: {t['primary_fg']};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+    border: 2px solid {t['primary']}; padding: 4px 7px;
+}}
+QComboBox {{ padding-right: 24px; }}
+QComboBox:focus {{ padding-right: 23px; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding; subcontrol-position: top right; width: 20px;
+    border-left: 1px solid {t['border']};
+}}
+QComboBox::down-arrow {{ image: none; width: 0px; height: 0px; }}
+QComboBox QAbstractItemView {{
+    background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
+    outline: 0; selection-background-color: {t['primary']}; selection-color: {t['primary_fg']};
+}}
+QComboBox QAbstractItemView::item:selected {{ background: {t['primary']}; color: {t['primary_fg']}; }}
+QLineEdit:read-only {{ background: {t['surface_alt']}; color: {t['text_muted']}; }}
+QTabWidget::pane {{ border: 0px; background: {t['bg']}; }}
+QTableView {{
+    background: {t['surface']}; color: {t['text']}; border: 0;
+    gridline-color: transparent;
+    selection-background-color: {t['selection_bg']}; selection-color: {t['selection_fg']};
+    alternate-background-color: {t['surface']};
+}}
+QTableView::item {{ padding: 0px 6px 0px 10px; }}
+QHeaderView::section {{
+    background: {t['surface_alt']}; color: {t['text_muted']}; padding: 7px 8px;
+    border: 0; border-bottom: 1px solid {t['border']}; font-weight: 600; font-size: 11px;
+}}
+QHeaderView::section:vertical {{ padding: 2px 5px; }}
+QGroupBox {{
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px;
+    margin-top: 14px; padding: 12px; font-weight: 600;
+}}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {t['text']}; }}
+QScrollArea, QWidget#qt_scrollarea_viewport, QWidget#scrollContent {{ border: 0; background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; }}
+QToolTip {{ background: {t['tooltip_bg']}; color: {t['tooltip_fg']}; border: 0; padding: 6px 8px; border-radius: 5px; }}
+QSplitter::handle {{ background: {t['border']}; width: 1px; }}
+QProgressBar#compactProgress {{
+    background: {t['border']}; border: 0; max-height: 2px; min-height: 2px;
+}}
+QProgressBar#compactProgress::chunk {{
+    background: {t['primary']};
+}}
+QMenu {{
+    background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
+    border-radius: 8px; padding: 4px;
+}}
+QMenu::item {{ padding: 6px 18px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {t['primary_soft']}; color: {t['primary']}; }}
 """
+
+
+STYLE = build_style('light')
+
+
+def card(name='card'):
+    frame = QFrame()
+    frame.setObjectName(name)
+    return frame
+
+
+def divider():
+    line = QFrame()
+    line.setObjectName('divider')
+    return line
+
+
+def set_badge(widget, tone='neutral'):
+    widget.setProperty('badge', tone)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+class ChannelDot(QWidget):
+    """8px optical channel dot with optional focus halo."""
+    def __init__(self, key, parent=None):
+        super().__init__(parent)
+        self._color = QColor(CHANNEL_COLORS.get(key, '#64748B'))
+        self._glow = False
+        self.setFixedSize(16, 16)
+
+    def set_glow(self, active):
+        if self._glow != bool(active):
+            self._glow = bool(active)
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        if self._glow:
+            ring = QColor(self._color)
+            ring.setAlpha(60)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ring)
+            painter.drawEllipse(center, 7.0, 7.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(center, 4.0, 4.0)
+        painter.end()
+
+
+class ChannelLabel(QLabel):
+    """QLabel keeping exact text() for test compatibility while painting an 8px channel dot."""
+    def __init__(self, key, text, parent=None):
+        super().__init__(text, parent)
+        self._color = QColor(CHANNEL_COLORS.get(key, '#64748B'))
+        self.setIndent(16)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(QPointF(6.0, self.height() / 2.0), 4.0, 4.0)
+        painter.end()
 
 
 def button(text, callback=None, *, primary=False):
@@ -334,52 +622,163 @@ class FileInput(QWidget):
 
 
 class LevelInputs(QWidget):
+    suggestion_changing = Signal()
     changed = Signal()
     fill_requested = Signal()
 
-    def __init__(self, parent=None, *, show_suggestions=True):
+    def __init__(self, parent=None, *, show_suggestions=True, orientation='horizontal'):
         super().__init__(parent)
+        self._orientation = orientation
+        self._dots, self._rows, self._edit_by_key, self._suggestion_by_key = {}, {}, {}, {}
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(3)
         edits, suggestions = {}, {}
-        suggestion_title = label('建议', role='muted')
-        grid.addWidget(suggestion_title, 1, 0)
-        suggestion_title.setVisible(show_suggestions)
-        grid.addWidget(label('实际'), 2, 0)
-        for i, (key, alias, color, _) in enumerate(DISPLAY_CHANNELS, 1):
-            grid.addWidget(label(f'{alias} {color}'), 0, i)
-            suggestion = label('—', role='muted')
-            suggestion.setFont(QFont('Consolas', 12))
-            grid.addWidget(suggestion, 1, i)
-            suggestion.setVisible(show_suggestions)
-            suggestions[key] = suggestion
+        font = mono_font(12, bold=(orientation == 'vertical'))
+        sug_font = mono_font(11 if orientation == 'vertical' else 12)
+
+        def make_edit(key, alias):
             edit = QLineEdit()
-            edit.setFont(QFont('Consolas', 12))
+            edit.setFont(font)
             edit.setValidator(QIntValidator(0, 4095, self))
-            edit.setPlaceholderText('未记录')
+            edit.setPlaceholderText('—' if orientation == 'vertical' else '未记录')
             edit.setAccessibleName(f'{alias}实际档位')
+            if orientation == 'vertical':
+                edit.setAlignment(Qt.AlignmentFlag.AlignRight)
             edit.textChanged.connect(self.changed)
-            grid.addWidget(edit, 2, i)
-            grid.setColumnStretch(i, 1)
-            edits[key] = edit
+            edit.installEventFilter(self)
+            self._edit_by_key[key] = edit
+            return edit
+
+        def make_suggestion(key):
+            suggestion = label('—', role='muted')
+            suggestion.setFont(sug_font)
+            suggestion.setVisible(show_suggestions)
+            if orientation == 'vertical':
+                suggestion.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                suggestion.setCursor(Qt.CursorShape.PointingHandCursor)
+                suggestion.setToolTip('点击填入此路建议档位')
+                suggestion.installEventFilter(self)
+            self._suggestion_by_key[key] = suggestion
+            return suggestion
+
+        if orientation == 'vertical':
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(5)
+            header = QHBoxLayout()
+            header.setContentsMargins(0, 0, 0, 2)
+            header.addWidget(label('① 五路档位', role='sectionTitle'))
+            header.addStretch(1)
+            self.fill_suggestions = button('填入建议', self.fill_requested.emit)
+            self.fill_suggestions.setProperty('link', True)
+            self.fill_suggestions.setToolTip('将建议填入本组输入；调光后选择本次实测文件再保存。')
+            self.fill_suggestions.hide()
+            self.paste = button('粘贴', self.paste_levels)
+            self.paste.setProperty('ghost', True)
+            self.paste.setToolTip('五个数值按 R/A/G/B/UV 顺序粘贴；带通道名时可按任意顺序。')
+            header.addWidget(self.fill_suggestions)
+            header.addWidget(self.paste)
+            grid.addLayout(header, 0, 0, 1, 3)
+
+            col_ch = label('通道', role='kpiLabel')
+            col_sug = label('建议', role='kpiLabel')
+            col_sug.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            col_sug.setVisible(show_suggestions)
+            col_act = label('实际 PWM', role='kpiLabel')
+            col_act.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(col_ch, 1, 0)
+            grid.addWidget(col_sug, 1, 1)
+            grid.addWidget(col_act, 1, 2)
+            grid.setColumnStretch(0, 5)
+            grid.setColumnStretch(1, 3)
+            grid.setColumnStretch(2, 4)
+
+            for row, (key, alias, color, _) in enumerate(DISPLAY_CHANNELS, 2):
+                row_frame = card('channelRow')
+                row_layout = QHBoxLayout(row_frame)
+                row_layout.setContentsMargins(8, 4, 8, 4)
+                row_layout.setSpacing(6)
+                dot = ChannelDot(key, row_frame)
+                self._dots[key] = dot
+                self._rows[key] = row_frame
+                row_layout.addWidget(dot)
+                row_layout.addWidget(label(f'{alias} {color}'))
+                row_layout.addStretch(1)
+                grid.addWidget(row_frame, row, 0)
+                sug = make_suggestion(key)
+                grid.addWidget(sug, row, 1)
+                edit = make_edit(key, alias)
+                grid.addWidget(edit, row, 2)
+                edits[key], suggestions[key] = edit, sug
+            error_row = 7
+        else:
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(4)
+            suggestion_title = label('建议', role='muted')
+            grid.addWidget(suggestion_title, 1, 0)
+            suggestion_title.setVisible(show_suggestions)
+            grid.addWidget(label('实际'), 2, 0)
+            for i, (key, alias, color, _) in enumerate(DISPLAY_CHANNELS, 1):
+                head_box = QWidget()
+                head_layout = QHBoxLayout(head_box)
+                head_layout.setContentsMargins(0, 0, 0, 0)
+                head_layout.setSpacing(5)
+                dot = ChannelDot(key, head_box)
+                self._dots[key] = dot
+                head_layout.addWidget(dot)
+                head_layout.addWidget(label(f'{alias} {color}'))
+                head_layout.addStretch(1)
+                grid.addWidget(head_box, 0, i)
+                suggestion = make_suggestion(key)
+                grid.addWidget(suggestion, 1, i)
+                edit = make_edit(key, alias)
+                grid.addWidget(edit, 2, i)
+                grid.setColumnStretch(i, 1)
+                edits[key], suggestions[key] = edit, suggestion
+            self.paste = button('粘贴五路', self.paste_levels)
+            self.paste.setToolTip('五个数值按 R/A/G/B/UV 顺序粘贴；带通道名时可按任意顺序。')
+            grid.addWidget(self.paste, 2, 6)
+            self.fill_suggestions = button('填入建议', self.fill_requested.emit)
+            self.fill_suggestions.setToolTip('将建议填入本组输入；调光后选择本次实测文件再保存。')
+            grid.addWidget(self.fill_suggestions, 1, 6)
+            self.fill_suggestions.hide()
+            error_row = 3
+
         # Qt traverses the creation order. Programmatic callers index these by stored order.
         self.edits = [edits[key] for key, _, _ in CHANNELS]
         self.suggestions = [suggestions[key] for key, _, _ in CHANNELS]
         self.setFocusProxy(edits[DISPLAY_CHANNELS[0][0]])
-        self.paste = button('粘贴五路', self.paste_levels)
-        self.paste.setToolTip('五个数值按 R/A/G/B/UV 顺序粘贴；带通道名时可按任意顺序。')
-        grid.addWidget(self.paste, 2, 6)
-        self.fill_suggestions = button('填入建议', self.fill_requested.emit)
-        self.fill_suggestions.setToolTip('将建议填入本组输入；调光后选择本次实测文件再保存。')
-        grid.addWidget(self.fill_suggestions, 1, 6)
-        self.fill_suggestions.hide()
         self.error = label('', role='error')
         self.error.setWordWrap(True)
         self.error.hide()
         self.changed.connect(self.clear_error)
-        grid.addWidget(self.error, 3, 1, 1, 6)
+        grid.addWidget(self.error, error_row, 0 if orientation == 'vertical' else 1, 1,
+                       3 if orientation == 'vertical' else 6)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            for key, edit in self._edit_by_key.items():
+                if watched is edit:
+                    active = event.type() == QEvent.Type.FocusIn
+                    if key in self._dots:
+                        self._dots[key].set_glow(active)
+                    if key in self._rows:
+                        row = self._rows[key]
+                        row.setProperty('focused', active)
+                        row.style().unpolish(row)
+                        row.style().polish(row)
+                    break
+        elif (event.type() == QEvent.Type.MouseButtonRelease and self._orientation == 'vertical'
+              and event.button() == Qt.MouseButton.LeftButton):
+            for key, sug in self._suggestion_by_key.items():
+                if watched is sug and self.isEnabled():
+                    text = sug.text().strip()
+                    edit = self._edit_by_key[key]
+                    if text.isdecimal() and edit.text() != text:
+                        self.suggestion_changing.emit()
+                        edit.setText(text)
+                        edit.setFocus()
+                    break
+        return super().eventFilter(watched, event)
 
     def clear_error(self):
         self.error.clear()

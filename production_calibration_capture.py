@@ -30,7 +30,16 @@ def calibration_steps(key, levels):
                  for level in levels)
 
 
-def acquire(port, table, database, folder, key, levels, stop, progress, *, title='', metadata=(), pending=None):
+def acquire(port, table, database, folder, key, levels, stop, progress, *, title='', metadata=(), pending=None, usb_port=None):
+    from contextlib import nullcontext
+    from production_usb import open_instrument
+    connection = nullcontext(None) if usb_port is None else open_instrument(usb_port, stop)
+    with connection as instrument:
+        return _acquire(port, table, database, folder, key, levels, stop, progress,
+                        title, metadata, pending, instrument)
+
+
+def _acquire(port, table, database, folder, key, levels, stop, progress, title, metadata, pending, instrument):
     steps = calibration_steps(key, levels)
     frames = [level_frame(table, step) for step in steps]
     folder = Path(folder)
@@ -42,43 +51,57 @@ def acquire(port, table, database, folder, key, levels, stop, progress, *, title
             raise ValueError('采集已停止。')
 
     def read_latest(deadline):
-        while monotonic() < deadline:
+        while True:
             check()
             try:
                 return ohsp.latest(database)
             except sqlite3.OperationalError as exc:
                 if getattr(exc, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                     raise
+                if monotonic() >= deadline:
+                    raise ValueError('OHSP 临时库持续被占用，请稍后复测。') from exc
                 stop.wait(.35)
-        raise ValueError('OHSP 临时库持续被占用，请稍后复测。')
 
     # Confirm that the input exists before changing any physical output.
-    pending = pending or ohsp.PendingTests()
-    deadline = monotonic() + 120
-    while not pending.settled(database, read_latest(deadline)):
-        progress('正在排除上次单测。若已中止，请在 OHSP 手动单测一次。')
-        stop.wait(.35)
+    if instrument is None:
+        pending = pending or ohsp.PendingTests()
+        deadline = monotonic() + 120
+        row = read_latest(deadline)
+        if not pending.settled(database, row):
+            progress(f'正在排除上次单测 · {database}。若已中止，请在 OHSP 手动单测一次。')
+            while monotonic() < deadline:
+                check()
+                if pending.settled(database, read_latest(deadline)):
+                    break
+                stop.wait(.35)
+            else:
+                raise ValueError(ohsp.readback_timeout(database))
     for i, frame in enumerate(frames):
         check()
         progress(f'{i + 1}/{len(frames)} · {steps[i] if key == "anchor" else levels[i]} · 下发档位')
         write_frame(port, frame)
         stop.wait(.5)
         check()
-        baseline = read_latest(monotonic() + 5)
-        check()
-        started = datetime.now()
-        start_single_test(database)
-        pending.started(database, baseline, started)
-        progress(f'{i + 1}/{len(frames)} · 等候 OHSP 单测')
-        deadline = monotonic() + 120
-        while monotonic() < deadline:
-            stop.wait(.35)
-            check()
-            row = read_latest(deadline)
-            if pending.settled(database, row):
-                break
+        if instrument is not None:
+            progress(f'{i + 1}/{len(frames)} · USB 光谱仪单测')
+            row = instrument.measure()
         else:
-            raise ValueError('两分钟内未收到新谱，请检查 OHSP。')
+            baseline = read_latest(monotonic() + 5)
+            check()
+            started = datetime.now()
+            start_single_test(database)
+            pending.started(database, baseline, started)
+            progress(f'{i + 1}/{len(frames)} · 等候 OHSP 单测')
+            deadline = monotonic() + 120
+            while monotonic() < deadline:
+                stop.wait(.35)
+                check()
+                row = read_latest(deadline)
+                if pending.settled(database, row):
+                    break
+            else:
+                raise ValueError(ohsp.readback_timeout(database))
+        check()
         if key == 'anchor':
             return ohsp.export_csv(row, folder, title=title, metadata=metadata)
         spectra.append(ohsp.spectrum_values(row, allow_dark=key != 'basis' and levels[i] == 0))
@@ -91,7 +114,10 @@ def acquire(port, table, database, folder, key, levels, stop, progress, *, title
                                 newline='', delete=False) as out:
             temp = Path(out.name)
             writer = csv.writer(out)
-            writer.writerow(['来源', 'OHSP 实测'])
+            writer.writerow(['来源', row.get('Source', 'OHSP 实测')])
+            for name, value in row.get('Instrument', ()):
+                if name != '仪器时间':
+                    writer.writerow([name, value])
             writer.writerow(['采集类型', *(['五色基底' if key == 'basis' else '单路标定'] * len(steps))])
             for name, value in metadata:
                 if not name.endswith('实际档位'):
@@ -99,6 +125,7 @@ def acquire(port, table, database, folder, key, levels, stop, progress, *, title
             for index, (_, channel_alias, _, _) in enumerate(GROUP_CHANNELS):
                 writer.writerow([channel_alias + '实际档位', *(step[index] for step in steps)])
             headers = [color for _, _, color, _ in GROUP_CHANNELS] if key == 'basis' else [f'PWM={n}' for n in levels]
+            writer.writerow(['强度单位', *([row.get('Unit', ohsp.RAW_SPECTRUM_UNIT)] * len(steps))])
             writer.writerow(['波长(nm)', *headers])
             for wave, values in enumerate(zip(*spectra), start=row['WaveStart']):
                 writer.writerow([wave, *(format(value, '.10g') for value in values)])

@@ -74,7 +74,7 @@ class CustomGroupsUI:
                 self.transfer_measurement_button.invoke()
             self._schedule_session_save()
             self.transfer_status.set(f'已添加{len(values)}组 · 共{len(updated.groups)}组 · '
-                                     f'基准现为第{display_number(updated, 3)}组')
+                                     f'基准现为第{display_number(updated, updated.anchor_group)}组')
         return self._submit_background('添加分组', work, accept,
             lambda exc:self.transfer_status.set(f'添加失败：{exc}'),
             lambda:self.transfer_batch is batch and revision == self._transfer_revision,

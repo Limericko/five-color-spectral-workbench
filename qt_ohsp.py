@@ -3,18 +3,23 @@ from datetime import datetime
 from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile
+from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMenu, QWidget, QInputDialog
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtGui import QActionGroup
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QMenu, QWidget, QInputDialog, QMessageBox
 
 import production_ohsp as ohsp
+from production_usb import open_instrument, usb_ports
 from custom_groups import display_number
 from qt_components import TaskRunner, button, label
 
 
 class OhspCapture(QWidget):
-    def __init__(self, window):
+    mode_changed = Signal()
+
+    def __init__(self, window, *, compact=False):
         super().__init__()
         self.window = window
         self.runner = TaskRunner(self)
@@ -25,33 +30,84 @@ class OhspCapture(QWidget):
         self.generation = 0
         self.context = None
         self.pending = ohsp.PendingTests()
-        self.path = Path(window.store.preference('ohsp_path') or ohsp.DEFAULT_DB)
+        self.usb = window.store.preference('spectrum_transport', 'usb') != 'ohsp'
+        self.usb_port = window.store.preference('spectrum_usb_port', '')
+        self.stop_usb = None
+        self._database = window.store.preference('ohsp_path')
         self.csv_directory = window.store.preference('ohsp_csv_directory', '')
         self.auto = bool(window.store.preference('ohsp_auto', True))
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        self.capture = button('接收 OHSP 实测', self.toggle)
-        row.addWidget(self.capture)
+        self.capture = button(self.capture_label(), self.toggle)
         self.trigger = button('启动单测', self.start_test)
         self.trigger.hide()
-        row.addWidget(self.trigger)
         self.status = label('', role='muted')
         self.status.setWordWrap(True)
-        row.addWidget(self.status, 1)
         options = button('采集设置')
         menu = QMenu(options)
         self.menu = menu
-        option = menu.addAction('下发档位后等候新测量')
+        self.modes = QActionGroup(menu)
+        for enabled, text in ((True, 'USB 光谱仪直采'), (False, 'OHSP 软件回读（备用）')):
+            action = menu.addAction(text)
+            self.modes.addAction(action)
+            action.setCheckable(True)
+            action.setChecked(enabled == self.usb)
+            action.triggered.connect(lambda checked, mode=enabled: self.set_mode(mode))
+        self.port_action = menu.addAction('选择光谱仪 USB 端口…', self.choose_port)
+        menu.addSeparator()
+        option = menu.addAction('分组下发档位后自动采集或等候')
         option.setCheckable(True)
         option.setChecked(self.auto)
         option.toggled.connect(self.set_auto)
-        menu.addAction('选择 OHSP 临时数据库…', self.choose)
+        self.profile_action = menu.addAction('选择 OHSP 的 profiles 目录…', self.choose_profiles)
+        self.detect_action = menu.addAction('用一次单测查找回读库…', self.detect_database)
+        self.file_action = menu.addAction('选择 OHSP 数据库文件…', self.choose)
+        menu.aboutToShow.connect(self.update_database_actions)
         menu.addSeparator()
         menu.addAction('设置 CSV 保存目录…', self.choose_csv_directory)
         self.reset_directory = menu.addAction('恢复默认保存目录', lambda: self.set_csv_directory(''))
         self.reset_directory.setEnabled(bool(self.csv_directory))
         options.setMenu(menu)
-        row.addWidget(options)
+        if compact:
+            col = QVBoxLayout(self)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(4)
+            btn_row = QHBoxLayout()
+            btn_row.setContentsMargins(0, 0, 0, 0)
+            btn_row.setSpacing(6)
+            btn_row.addWidget(self.capture, 1)
+            btn_row.addWidget(self.trigger)
+            col.addLayout(btn_row)
+            col.addWidget(self.status)
+            options.hide()
+            col.addWidget(options)
+        else:
+            row = QHBoxLayout(self)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(self.capture)
+            row.addWidget(self.trigger)
+            row.addWidget(self.status, 1)
+            row.addWidget(options)
+
+    def capture_label(self):
+        return 'USB 单测采集' if self.usb else '接收 OHSP 实测'
+
+    def capture_source(self):
+        return (None, self.usb_port) if self.usb else (self.database_for_capture(), None)
+
+    def set_mode(self, usb):
+        self.window.store.set_preference('spectrum_transport', 'usb' if usb else 'ohsp')
+        self.usb = usb
+        self.modes.actions()[0 if usb else 1].setChecked(True)
+        self.cancel()
+        self.mode_changed.emit()
+
+    def choose_port(self):
+        choices = ['自动识别'] + usb_ports()
+        idx = choices.index(self.usb_port) if self.usb_port in choices else 0
+        value, ok = QInputDialog.getItem(self, '光谱仪 USB 端口', '光谱仪端口', choices, idx, False)
+        if ok:
+            selected = '' if value == choices[0] else value
+            self.window.store.set_preference('spectrum_usb_port', selected)
+            self.usb_port = selected
 
     def csv_folder(self):
         return Path(self.csv_directory) if self.csv_directory else self.window.store.path.parent / 'OHSP实测'
@@ -74,7 +130,7 @@ class OhspCapture(QWidget):
     def choose_csv_directory(self):
         folder = self.csv_folder()
         initial = folder if folder.is_dir() else self.window.store.path.parent
-        selected = QFileDialog.getExistingDirectory(self, '选择 OHSP 实测 CSV 保存目录', str(initial))
+        selected = QFileDialog.getExistingDirectory(self, '选择实测 CSV 保存目录', str(initial))
         if selected:
             self.set_csv_directory(selected)
 
@@ -97,20 +153,96 @@ class OhspCapture(QWidget):
         self.auto = enabled
         self.window.store.set_preference('ohsp_auto', enabled)
 
+    @property
+    def path(self):
+        if self._database:
+            return Path(self._database)
+        matches = ohsp.profile_databases(ohsp.DEFAULT_DB.parent)
+        return matches[0] if len(matches) == 1 else ohsp.DEFAULT_DB
+
+    @path.setter
+    def path(self, path):
+        self._database = str(path)
+
+    def database_for_capture(self):
+        if self._database:
+            return Path(self._database)
+        matches = ohsp.profile_databases(ohsp.DEFAULT_DB.parent)
+        if len(matches) > 1:
+            raise ValueError('检测到两个 OHSP 临时库。请先在采集设置点“用一次单测查找回读库”。')
+        return matches[0] if matches else ohsp.DEFAULT_DB
+
+    def update_database_actions(self):
+        light = self.window._tools.get('光源控制')
+        idle = self.context is None and not self.runner.workers and not (light and light.runner.workers) and not self.window.runner.workers
+        self.modes.setEnabled(idle)
+        self.port_action.setEnabled(idle and self.usb)
+        for action in (self.profile_action, self.detect_action, self.file_action):
+            action.setEnabled(idle and not self.usb)
+
+    def detect_database(self):
+        folder = QFileDialog.getExistingDirectory(self, '选择本机 OHSP 的 profiles 目录', str(self.path.parent))
+        if not folder:
+            return
+        def baseline_ready(before):
+            started = datetime.now()
+            choice = QMessageBox.question(self, '查找 OHSP 回读库',
+                '现在请在 OHSP 手动单测一次，保持窗口打开。测量完成后点“确定”。',
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if choice == QMessageBox.StandardButton.Ok:
+                self.window._run('检查单测结果', lambda: ohsp.changed_databases(
+                    before, ohsp.readback_snapshot(folder), started), finished)
+        def finished(paths):
+            if len(paths) == 1:
+                self.set_database(paths[0])
+            else:
+                msg = ('多个库同时更新，请在“选择 OHSP 数据库文件”核对实际使用的文件。\n' +
+                       '\n'.join(map(str, paths)) if paths else
+                       '所选目录及对应 VirtualStore 中没有可确认的新谱。请核对仪器时间，或导出本次实测 CSV 后导入。')
+                QMessageBox.information(self, 'OHSP 回读检查', msg)
+        self.window._run('读取单测前状态', lambda: ohsp.readback_snapshot(folder), baseline_ready)
+
+    def choose_profiles(self):
+        folder = QFileDialog.getExistingDirectory(self, '选择 OHSP 安装目录或 profiles 目录', str(self.path.parent))
+        if not folder:
+            return
+        matches = ohsp.profile_databases(folder)
+        if len(matches) == 1:
+            self.set_database(matches[0])
+        else:
+            msg = ('安装目录和 VirtualStore 同时有临时库，请选择本次单测实际更新的文件。' if matches else
+                   '未找到 HPCS_tmp.db。请在采集设置点“用一次单测查找回读库”。')
+            self.status.setText(msg)
+            self.window.notify(msg)
+
     def choose(self):
-        path, _ = QFileDialog.getOpenFileName(self, '选择 OHSP 的 profiles/HPCS_tmp.db',
-                                              str(self.path.parent), 'OHSP 临时库 (HPCS_tmp.db)')
+        path, _ = QFileDialog.getOpenFileName(self, '选择 OHSP 单测实际更新的数据库',
+                                              str(self.path.parent), 'OHSP 数据库 (*.db)')
         if path:
+            self.set_database(Path(path))
+
+    def set_database(self, path):
+        try:
+            ohsp.latest(path)  # Empty tables are valid. Reading never creates a DB.
+            self.window.store.set_preference('ohsp_path', str(path))
+        except (OSError, sqlite3.Error) as exc:
+            message = f'无法使用 {path}，请选择包含 OHSP 测量表的数据库。{exc}'
+        else:
             self.cancel()
-            self.path = Path(path)
-            self.window.store.set_preference('ohsp_path', path)
-            self.status.setText('已选 ' + self.path.name)
+            self.path = path
+            message = f'OHSP 回读文件：{path}'
+        self.status.setText(message)
+        self.window.notify(message)
 
     def cancel(self):
+        if self.stop_usb is not None:
+            self.stop_usb.set()
+            self.stop_usb = None
         self.timer.stop()
         self.context = None
         self.generation += 1
-        self.capture.setText('接收 OHSP 实测')
+        self.capture.setText(self.capture_label())
         self.trigger.hide()
         self.status.clear()
 
@@ -152,12 +284,22 @@ class OhspCapture(QWidget):
         if len(sn) == 12 and sn.isascii() and sn.isdigit():
             sn = 'SN' + sn
         try:
+            self.database, port = self.capture_source()
             self.folder, self.metadata = self.acquisition_target(sn, device, self.window.levels.values())
         except ValueError as exc:
             self.status.setText(str(exc))
             return
         self.window.file.set_value('', '')
         self.context = self.window.context_key()
+        if self.usb:
+            stop = self.stop_usb = Event()
+            def read_usb():
+                with open_instrument(port, stop) as instrument:
+                    return instrument.measure()
+            self.capture.setText('取消采集')
+            self.status.setText('正在通过 USB 采集本次实测…')
+            self.runner.submit(str(self.generation), read_usb)
+            return
         self.base_ready = False
         self.baseline = None
         self.started = datetime.now()
@@ -173,13 +315,13 @@ class OhspCapture(QWidget):
             return
         try:
             from production_ohsp_menu import start_single_test
-            baseline = ohsp.latest(self.path)
+            baseline = ohsp.latest(self.database)
             started = datetime.now()
-            start_single_test(self.path)
+            start_single_test(self.database)
             self.generation += 1  # Ignore a poll queued before the button was pressed.
             self.deadline = monotonic() + 120
             self.baseline, self.started = baseline, started
-            self.pending.started(self.path, self.baseline, self.started)
+            self.pending.started(self.database, self.baseline, self.started)
             self.trigger.hide()
             self.status.setText('已请求 OHSP 单测，正在等候新谱…')
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -190,9 +332,9 @@ class OhspCapture(QWidget):
             self.cancel()
         elif monotonic() > self.deadline:
             self.cancel()
-            self.status.setText('两分钟内未读到新测量。请检查 OHSP 测试时间和临时库，也可选择实测 CSV。')
+            self.status.setText(ohsp.readback_timeout(self.database))
         elif not self.runner.workers:
-            path = self.path
+            path = self.database
             def read():
                 try:
                     return ohsp.latest(path)
@@ -210,21 +352,24 @@ class OhspCapture(QWidget):
             return
         try:
             if error:
-                raise ValueError(f'无法读取 {self.path.name}，请在“采集设置”选择 OHSP 临时库。{error}')
-            if row is False:
-                return
-            if not self.pending.settled(self.path, row):
+                if self.usb:
+                    raise ValueError(str(error))
+                raise ValueError(f'无法读取 {self.database}，请在“采集设置”选择 OHSP 临时库。{error}')
+            if not self.usb:
+                if row is False:
+                    return
+                if not self.pending.settled(self.database, row):
+                    if not self.base_ready:
+                        self.status.setText('正在排除上次单测。若已中止，请在 OHSP 手动单测一次。')
+                    return
                 if not self.base_ready:
-                    self.status.setText('正在排除上次单测。若已中止，请在 OHSP 手动单测一次。')
-                return
-            if not self.base_ready:
-                self.baseline = row
-                self.base_ready = True
-                self.trigger.show()
-                self.status.setText('已就绪，可启动单测或在 OHSP 测试。')
-                return
-            if not ohsp.fresh(row, self.baseline, self.started):
-                return
+                    self.baseline = row
+                    self.base_ready = True
+                    self.trigger.show()
+                    self.status.setText('已就绪，可启动单测或在 OHSP 测试。')
+                    return
+                if not ohsp.fresh(row, self.baseline, self.started):
+                    return
             w = self.window
             path = ohsp.export_csv(row, self.folder, display_number(w.batch, w.group), metadata=self.metadata)
             self.cancel()

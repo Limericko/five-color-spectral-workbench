@@ -89,3 +89,17 @@ def test_identical_ohsp_spectrum_requires_new_record_or_timestamp():
     assert not fresh(dict(base), base, now)
     assert fresh(dict(base, ID=2), base, now)
     assert not fresh(dict(base, ID=2), base, now + timedelta(seconds=1))
+
+
+def test_db_lookup_rejects_unchanged_locked_stale_and_incompatible_results(tmp_path):
+    from datetime import datetime
+    import struct
+    from production_ohsp import changed_databases
+    now = datetime.now()
+    row = dict(ID=2, TestDate=now.date().isoformat(), TestTime=now.strftime('%H:%M:%S'),
+               WaveStart=300, WaveEnd=950, Spect1nmData=struct.pack('<901f', *([.1]*901)))
+    paths = [tmp_path / f'{n}.db' for n in range(7)]
+    before = dict(zip(paths[:5], [row, False, None, None, dict(row, ID=1)]))
+    after = dict(zip(paths, [row, row, dict(row, TestDate='2000-01-01'), dict(row, Spect1nmData=b''),
+                             row, row, dict(row, TestDate='?')]))
+    assert changed_databases(before, after, now) == paths[4:6]

@@ -351,7 +351,11 @@ class ProductionStore:
         with self._connection() as db:
             row = db.execute('SELECT payload,id FROM measurements WHERE task_id=? AND group_id=? ORDER BY seq DESC LIMIT 1',
                              (task_id, group)).fetchone()
-            return (self._get(db, row[0]), row[1]) if row else (None, 'anchor' if group == 3 else '')
+            if row:
+                return self._get(db, row[0]), row[1]
+            task = self._task(db, task_id)
+            batch = self._get(db, task['batch_payload']) if task['batch_payload'] else None
+            return None, 'anchor' if batch and group == batch.anchor_group else ''
 
     def previous_acquisition(self, task_id, group, event_id):
         with self._connection() as db:
@@ -479,13 +483,13 @@ class ProductionStore:
         with self._connection(write=True) as db:
             task = self._task(db, task_id, writable=True, expected=expected_revision)
             self._require_resumed(task)
+            batch = self._get(db, task['batch_payload'])
             if expected_token is not None:
                 latest = db.execute('SELECT id FROM measurements WHERE task_id=? AND group_id=? ORDER BY seq DESC LIMIT 1',
                                     (task_id, group)).fetchone()
-                actual_token = latest[0] if latest else 'anchor' if group == 3 else ''
+                actual_token = latest[0] if latest else 'anchor' if group == batch.anchor_group else ''
                 if actual_token != expected_token:
                     raise ValueError('本组实测已更新，请重新查看结果后确认。')
-            batch = self._get(db, task['batch_payload'])
             grouped = group_records(batch, self._latest_records(db, task_id, group))
             job = confirm_group(batch, group, grouped, self._job(db, task))
             final = job['finals'][str(group)]
@@ -524,10 +528,10 @@ class ProductionStore:
             rows = []
             for group in batch.groups:
                 row = latest.get(group.number)
-                measured = row is not None or group.number == 3
-                comparable = bool(row['comparable']) if row else group.number == 3
+                measured = row is not None or group.number == batch.anchor_group
+                comparable = bool(row['comparable']) if row else group.number == batch.anchor_group
                 token = row['signature'] if row else 'anchor'
-                overlap = row['overlap'] if row else (batch.anchor_comparison.overlap if group.number == 3 else None)
+                overlap = row['overlap'] if row else (batch.anchor_comparison.overlap if group.number == batch.anchor_group else None)
                 final = job['finals'].get(str(group.number))
                 pending = str(group.number) in job['pending']
                 state = ('未测' if not measured else '无法比较' if not comparable else
@@ -536,6 +540,7 @@ class ProductionStore:
                 if pending:
                     state = '输入未保存'
                 rows.append(dict(id=group.number, number=display_number(batch, group.number),
+                                 confirmed_event=(row['id'] if row else 'anchor') if state == '已确认' else '',
                                  overlap=None if overlap is None else f'{overlap:.2f}%',
                                  status=state, quality='未设置'))
             return rows

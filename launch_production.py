@@ -38,8 +38,14 @@ def _self_check():
                 else:
                     os.environ[key] = value
     if getattr(sys, 'frozen', False):
-        (Path(sys.executable).parent / 'production_self_check_result.txt').write_text(
-            'PRODUCTION_SELF_CHECK_OK\n', encoding='utf-8')
+        filename = 'production_self_check_result.txt'
+        try:
+            (Path(sys.executable).parent / filename).write_text('PRODUCTION_SELF_CHECK_OK\n', encoding='utf-8')
+        except PermissionError:
+            from production_paths import default_database
+            folder = default_database().parent
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / filename).write_text('PRODUCTION_SELF_CHECK_OK\n', encoding='utf-8')
     print('PRODUCTION_SELF_CHECK_OK')
     return 0
 
@@ -62,6 +68,8 @@ def main():
     lock = QLockFile(str(path) + '.lock')
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
+        if lock.error() != QLockFile.LockError.LockFailedError:
+            raise OSError(f'无法在 {path.parent} 创建启动锁，请检查当前用户的写入权限和可用磁盘空间。')
         QMessageBox.information(None, '生产工作台已运行', '本机记录库已被打开，请使用已运行的窗口。')
         session.finish('already_running')
         return 0
@@ -105,7 +113,7 @@ def main():
 if __name__ == '__main__':
     try:
         exit_code = main()
-    except Exception:
+    except Exception as exc:
         from runtime_support import log_exception
         if '--self-check' in sys.argv:
             if os.environ.get('FIVECOLOR_DIAGNOSTIC_DIR'):
@@ -117,6 +125,6 @@ if __name__ == '__main__':
             path = log_exception('生产工作台启动失败')
             import ctypes
             ctypes.windll.user32.MessageBoxW(
-                None, f'程序启动失败。\n错误日志：{path or "无法写入"}', '五色光源生产工作台', 0x10)
+                None, f'程序启动失败。\n{exc}\n错误日志：{path or "无法写入"}', '五色光源生产工作台', 0x10)
         exit_code = 1
     raise SystemExit(exit_code)

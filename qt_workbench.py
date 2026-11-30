@@ -3,16 +3,18 @@ from datetime import datetime
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import Qt, QEvent, QTimer, QUrl, QPropertyAnimation
-from PySide6.QtGui import QDesktopServices, QCloseEvent, QShortcut, QKeySequence
+from PySide6.QtCore import Qt, QSignalBlocker, QTimer, QUrl, QPropertyAnimation
+from PySide6.QtGui import QDesktopServices, QCloseEvent, QShortcut, QKeySequence, QFont
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QBoxLayout, QTabWidget, QStackedWidget,
-    QSplitter, QScrollArea, QCheckBox, QDialog, QDialogButtonBox, QMenu, QDoubleSpinBox,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QStackedWidget,
+    QScrollArea, QCheckBox, QDialog, QDialogButtonBox, QMenu, QDoubleSpinBox,
     QMessageBox, QFileDialog, QInputDialog, QApplication, QPlainTextEdit, QGraphicsOpacityEffect,
+    QProgressBar, QButtonGroup, QHeaderView,
 )
 
 from qt_components import (
-    label, button, highlight_button, FileInput, LevelInputs, TaskRunner, ComboBox as QComboBox, fit_window,
+    label, button, highlight_button, card, divider, set_badge, build_style, mono_font,
+    FileInput, LevelInputs, TaskRunner, ComboBox as QComboBox, fit_window, WrapLayout,
 )
 from qt_plot import SpectrumPlot
 from qt_models import SummaryModel, table
@@ -22,9 +24,10 @@ from calibration_groups import DISPLAY_ALIASES, display_channels
 from custom_groups import group_ids, display_number, get_group
 from production_workflow import current_measurement, group_records
 from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, format_peak_ratio
+from production_advice import level_advice
 import production_service as service
 
-VERSION = '2026.11.24.2 RC26'
+VERSION = '2026.11.30.1 RC32'
 
 
 def display_levels(values):
@@ -49,6 +52,7 @@ class ProductionWindow(QMainWindow):
         self._transition = False
         self._confirm_ready = False
         self._record_cache = {}
+        self._level_advice = None
         self._persisted_draft = None
         self._navigation_pending = None
         self._preparation_dirty = False
@@ -56,7 +60,6 @@ class ProductionWindow(QMainWindow):
         self._displayed_actual = ()
         self._green_trial = None
         self._peak_feedback = (None, None, '')
-        self._comparison_summary = ''
         self._import_cancel = None
         self.setWindowTitle(f'五色光源 · 生产工作台 {VERSION}')
         self.setMinimumSize(680, 400)
@@ -65,33 +68,113 @@ class ProductionWindow(QMainWindow):
         self.runner.completed.connect(self._task_finished)
         central = QWidget()
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 10, 16, 10)
-        top = QHBoxLayout()
-        top.addWidget(label('五色光源', role='title'))
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        header_bar = card('headerBar')
+        header_bar.setFixedHeight(46)
+        top = QHBoxLayout(header_bar)
+        top.setContentsMargins(16, 6, 16, 6)
+        top.setSpacing(12)
+        brand = label('5', role='title')
+        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setFixedSize(22, 22)
+        set_badge(brand, 'primary')
+        top.addWidget(brand)
+        top.addWidget(label('五色光源', role='sectionTitle'))
+
+        nav_pill = card('navPill')
+        nav_layout = QHBoxLayout(nav_pill)
+        nav_layout.setContentsMargins(3, 3, 3, 3)
+        nav_layout.setSpacing(2)
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        for idx, text in enumerate(('生产调测', '历史记录', '模板与工程')):
+            nav_btn = button(text)
+            nav_btn.setCheckable(True)
+            nav_btn.setProperty('nav', True)
+            nav_layout.addWidget(nav_btn)
+            self._nav_group.addButton(nav_btn, idx)
+        self._nav_group.button(0).setChecked(True)
+        top.addWidget(nav_pill)
+
         self.identity = label('尚未开始设备', role='muted')
+        self.identity.setFont(mono_font(12))
         self.identity.setMinimumWidth(0)
-        self.identity.setWordWrap(True)
+        self.identity.setWordWrap(False)
         top.addWidget(self.identity, 1)
-        self.bench_light = button('光源串口试调…', self.light_control)
+
+        self.hardware_chip = button('', self.light_control)
+        self.hardware_chip.setProperty('chip', True)
+        top.addWidget(self.hardware_chip)
+        self.bench_light = button('串口试调…', self.light_control)
+        self.bench_light.setProperty('ghost', True)
         top.addWidget(self.bench_light)
-        self.new_device = button('开始一台', self.new_task)
+        self.new_device = button('+ 开始一台', self.new_task)
         self.new_device.hide()
         top.addWidget(self.new_device)
+
         self.tabs = QTabWidget()
+        self.tabs.tabBar().hide()
         self.production = QStackedWidget()
+
         self.welcome = QWidget()
-        welcome_layout = QVBoxLayout(self.welcome)
-        welcome_layout.addStretch()
-        welcome_layout.addWidget(label('开始本台调测', role='title'), alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome_layout.addWidget(label('设备与模板 → 本台标定 → 匹配基准 → 分组实测', role='muted'),
-                                 alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome_layout.addWidget(button('开始一台', self.new_task, primary=True),
-                                 alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome_layout.addWidget(button('从历史记录继续', lambda: self.tabs.setCurrentIndex(1)),
-                                 alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome_layout.addWidget(button('逐组调绿峰…', self.green_tuning),
-                                 alignment=Qt.AlignmentFlag.AlignHCenter)
-        welcome_layout.addStretch()
+        welcome_outer = QVBoxLayout(self.welcome)
+        welcome_outer.addStretch()
+        welcome_wrap = QWidget()
+        welcome_wrap.setMaximumWidth(720)
+        wrap_layout = QVBoxLayout(welcome_wrap)
+        wrap_layout.setSpacing(14)
+
+        hero_card = card('card')
+        hero_layout = QHBoxLayout(hero_card)
+        hero_layout.setContentsMargins(28, 24, 28, 24)
+        hero_layout.setSpacing(24)
+        hero_left = QVBoxLayout()
+        hero_left.setSpacing(8)
+        welcome_badge = label('精密光学生产工作台')
+        set_badge(welcome_badge, 'primary')
+        badge_row = QHBoxLayout()
+        badge_row.addWidget(welcome_badge)
+        badge_row.addStretch()
+        hero_left.addLayout(badge_row)
+        hero_left.addWidget(label('五色光源校准与分组实测', role='heroTitle'))
+        desc = label('连接光源串口自动建档并读取 SN，完成五路标定与基准匹配后，即可进入分组快速实测与小步谱形优化。', role='muted')
+        desc.setWordWrap(True)
+        hero_left.addWidget(desc)
+        hero_layout.addLayout(hero_left, 1)
+        hero_right = QVBoxLayout()
+        hero_right.setSpacing(8)
+        welcome_start = button('+ 开始一台新设备', self.new_task, primary=True)
+        welcome_start.setMinimumWidth(180)
+        welcome_start.setMinimumHeight(36)
+        hero_right.addWidget(welcome_start)
+        hero_hist = button('从历史记录继续', lambda: self.tabs.setCurrentIndex(1))
+        hero_hist.setMinimumWidth(180)
+        hero_right.addWidget(hero_hist)
+        hero_layout.addLayout(hero_right)
+        wrap_layout.addWidget(hero_card)
+
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(10)
+        for title, hint_text, slot in (
+            ('逐组调绿峰…', '仅调 G 通道实现绿/橙双峰等高', self.green_tuning),
+            ('光源串口试调…', '读 SN、开灯待机与手动下发', self.light_control),
+            ('单组光谱分析…', '五色基底重建与单次比对', self.single_analysis),
+        ):
+            tcard = card('card')
+            tlayout = QVBoxLayout(tcard)
+            tlayout.setContentsMargins(14, 12, 14, 12)
+            tlayout.setSpacing(4)
+            btn = button(title, slot)
+            btn.setProperty('link', True)
+            tlayout.addWidget(btn, alignment=Qt.AlignmentFlag.AlignLeft)
+            tlayout.addWidget(label(hint_text, role='muted'))
+            tools_row.addWidget(tcard, 1)
+        wrap_layout.addLayout(tools_row)
+        welcome_outer.addWidget(welcome_wrap, alignment=Qt.AlignmentFlag.AlignHCenter)
+        welcome_outer.addStretch()
+
         self.production.addWidget(self.welcome)
         self.preparation = PreparationForm()
         self.preparation.capture_requested.connect(lambda key: self.preparation_capture(self.preparation, key))
@@ -100,6 +183,7 @@ class ProductionWindow(QMainWindow):
         self.production.addWidget(self.preparation)
         self.tuning = self._build_tuning()
         settings = button('采集设置')
+        settings.setProperty('chip', True)
         settings.setMenu(self.ohsp.menu)
         top.addWidget(settings)
         self.preparation.standard_file.layout().addWidget(button('下发采集…', lambda:
@@ -121,14 +205,19 @@ class ProductionWindow(QMainWindow):
         self.engineering.batch_compare_requested.connect(self.batch_analysis)
         self.engineering.green_tuning_requested.connect(self.green_tuning)
         self.engineering.export_requested.connect(self.export_engineering_records)
+        self.engineering.theme_changed.connect(self.apply_theme)
         self.tabs.addTab(self.production, '生产调测')
         self.tabs.addTab(self.history, '历史记录')
         self.tabs.addTab(self.engineering, '模板与工程')
+        self._nav_group.idClicked.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self._sync_nav_tab)
         self.tabs.currentChanged.connect(self.page_changed)
         self.production.currentChanged.connect(self.update_new_device)
-        root.addLayout(top)
+        root.addWidget(header_bar)
         root.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(0)
         self.status = label('本机记录自动保留', role='status')
         self.status.setWordWrap(True)
         self.status_effect = QGraphicsOpacityEffect(self.status)
@@ -141,6 +230,7 @@ class ProductionWindow(QMainWindow):
         footer.addWidget(self.cancel_import)
         root.addLayout(footer)
         self.setCentralWidget(central)
+        self.apply_theme(self.store.preference('theme', 'light'))
         self.autosave = QTimer(self)
         self.autosave.setSingleShot(True)
         self.autosave.setInterval(650)
@@ -169,124 +259,245 @@ class ProductionWindow(QMainWindow):
         if last:
             QTimer.singleShot(0, lambda: self.open_task(last))
 
+    def _sync_nav_tab(self, index):
+        if hasattr(self, '_nav_group'):
+            btn = self._nav_group.button(index)
+            if btn is not None and not btn.isChecked():
+                btn.setChecked(True)
+
+    def _telemetry_item(self, caption, initial='—'):
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(2)
+        head = label(caption, role='kpiLabel')
+        value = label(initial, role='kpiValue')
+        value.setFont(mono_font(14, bold=True))
+        value.setMinimumHeight(20)
+        layout.addWidget(head)
+        layout.addWidget(value)
+        return box, value
+
+    def apply_theme(self, theme=None):
+        theme = theme or self.store.preference('theme', 'light')
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_style(theme))
+        self.plot.apply_theme(theme)
+        for tool in self._tools.values():
+            for plot in tool.findChildren(SpectrumPlot):
+                plot.apply_theme(theme)
+
     def _build_tuning(self):
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 8, 0, 0)
-        header = QHBoxLayout()
-        self.progress = label('分组调测', role='title')
-        header.addWidget(self.progress, 1)
-        self.resume = button('确认条件并继续调测', self.acknowledge_resume, primary=True)
-        header.addWidget(self.resume)
-        self.group_import_button = button('导入十一组')
-        import_menu = QMenu(self.group_import_button)
-        import_menu.addAction('选择实测档位表…', self.import_group_files)
-        import_menu.addAction('选择光谱目录…', lambda: self.import_group_files(directory=True))
-        self.group_import_button.setMenu(import_menu)
-        header.addWidget(self.group_import_button)
-        header.addWidget(button('导出本台报告…', self.export_report))
-        self.complete_button = button('完成本轮', self.complete)
-        header.addWidget(self.complete_button)
-        layout.addLayout(header)
-        nav = QHBoxLayout()
-        self.previous_button = button('返回本台准备', self.previous_step)
-        nav.addWidget(self.previous_button)
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+        layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # 1. 左栏：组列表与批次操作 (204px)
+        self.sidebar_panel = card('sidebarPanel')
+        self.sidebar_panel.setFixedWidth(204)
+        side_layout = QVBoxLayout(self.sidebar_panel)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(0)
+
+        side_head = QHBoxLayout()
+        side_head.setContentsMargins(12, 10, 8, 8)
+        side_head.setSpacing(6)
+        self.progress = label('分组 0/11', role='sectionTitle')
+        side_head.addWidget(self.progress, 1)
+        side_layout.addLayout(side_head)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setObjectName('compactProgress')
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setRange(0, 11)
+        self.progress_bar.setValue(0)
+        side_layout.addWidget(self.progress_bar)
+
+        self.group_model = SummaryModel((('number', '组'), ('overlap', '重合'), ('status', '状态')))
+        self.group_table = table(self.group_model)
+        header = self.group_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.group_table.selectionModel().currentRowChanged.connect(self.table_selected)
+        side_layout.addWidget(self.group_table, 1)
+
+        layout.addWidget(self.sidebar_panel)
+
+        # 2. 中栏：全高光谱舞台 (stretch=1)
+        stage = QWidget()
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(16, 10, 16, 12)
+        stage_layout.setSpacing(8)
+
+        round_bar = card('headerBar')
+        round_row = QHBoxLayout(round_bar)
+        round_row.setContentsMargins(12, 4, 12, 4)
+        round_row.setSpacing(8)
+        self.group_title = label('', role='title')
+        round_row.addWidget(self.group_title)
         self.group_combo = QComboBox()
         self.group_combo.currentIndexChanged.connect(self.combo_selected)
-        nav.addWidget(self.group_combo)
-        nav.addWidget(button('下一待处理组', self.next_pending))
-        nav.addStretch()
-        nav.addWidget(button('全部档位表…', self.show_levels))
-        self.add_button = button('组配置…', self.add_groups)
-        nav.addWidget(self.add_button)
-        layout.addLayout(nav)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.group_model = SummaryModel((('number', '组'), ('overlap', '重合度'), ('status', '记录状态')))
-        self.group_table = table(self.group_model)
-        self.group_table.setMinimumWidth(240)
-        self.group_table.selectionModel().currentRowChanged.connect(self.table_selected)
-        self.splitter.addWidget(self.group_table)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        right = QVBoxLayout(content)
-        right.setContentsMargins(10, 4, 10, 8)
-        heading = QHBoxLayout()
-        self.group_title = label('', role='title')
-        heading.addWidget(self.group_title, 1)
-        heading.addWidget(button('表格指标…', self.show_metrics))
-        heading.addWidget(button('测量历史…', self.show_measurements))
-        right.addLayout(heading)
-        self.saved_actual = label('', role='muted')
-        self.saved_actual.setWordWrap(True)
-        self.plot = SpectrumPlot()
-        self.consistency_button = button('各路峰高…', self.show_consistency)
-        self.plot.tools.layout().addWidget(self.consistency_button)
-        heading.addWidget(self.plot.focus)
-        self.plot.focus.toggled.connect(self.focus_plot)
-        self.metrics = label('尚无实测', role='muted')
-        self.metrics.setWordWrap(True)
-        self.levels = LevelInputs()
-        self.levels.fill_suggestions.show()
-        self.levels.fill_requested.connect(self.fill_prediction)
-        self.levels.changed.connect(self.input_changed)
-        self.group_capture = button('下发采集…', self.light_control)
-        self.levels.layout().addWidget(self.group_capture, 0, 6)
-        right.addWidget(self.levels)
-        self.file = FileInput()
-        self.file.changed.connect(self.input_changed)
-        from qt_ohsp import OhspCapture
-        self.ohsp = OhspCapture(self)
-        self.ohsp.runner.completed.connect(self._tool_work_finished)
-        self.source_row = QBoxLayout(QBoxLayout.Direction.TopToBottom)
-        self.source_row.addWidget(self.file, 3)
-        self.source_row.addWidget(self.ohsp, 2)
-        right.addLayout(self.source_row)
-        self.hint = label('', role='muted')
-        self.hint.setWordWrap(True)
-        right.addWidget(self.hint)
-        right.addWidget(self.saved_actual)
-        result_row = QHBoxLayout()
-        result_row.addWidget(self.metrics, 1)
+        round_row.addWidget(self.group_combo)
+        round_row.addStretch()
+        self.previous_button = button('返回准备', self.previous_step)
+        round_row.addWidget(self.previous_button)
+        self.round_operations = button('本轮操作')
+        operations = QMenu(self.round_operations)
+        operations.addAction('下一待处理组', self.next_pending)
+        self.configure_groups_action = operations.addAction('组配置…', self.add_groups)
+        self.group_import_menu = operations.addMenu('导入分组实测')
+        self.group_import_menu.addAction('选择实测档位表…', self.import_group_files)
+        self.group_import_menu.addAction('选择光谱目录…', lambda: self.import_group_files(directory=True))
+        operations.addAction('导出本台报告…', self.export_report)
+        self.round_operations.setMenu(operations)
+        round_row.addWidget(self.round_operations)
+        self.complete_button = button('完成本轮', self.complete)
+        round_row.addWidget(self.complete_button)
+        page_layout.addWidget(round_bar)
+        page_layout.addLayout(layout, 1)
+
+        stage_tools = QWidget()
+        stage_head = WrapLayout(stage_tools)
+        self.resume = button('确认条件并继续调测', self.acknowledge_resume, primary=True)
+        stage_head.addWidget(self.resume)
+
+        ov_box, self.kpi_overlap = self._telemetry_item('面积重合度')
+        rmse_box, self.kpi_rmse = self._telemetry_item('相对 RMSE')
+        ratio_box, self.kpi_peak_ratio = self._telemetry_item('绿 / 橙峰高比')
+        stage_head.addWidget(ov_box)
+        stage_head.addWidget(rmse_box)
+        stage_head.addWidget(ratio_box)
         self.tolerance = QDoubleSpinBox()
         self.tolerance.setRange(0, 50)
-        self.tolerance.setPrefix('等高容差 ±')
+        self.tolerance.setPrefix('±')
         self.tolerance.setSuffix('%')
         self.tolerance.setValue(100 * EQUAL_TOLERANCE)
         self.tolerance.setKeyboardTracking(False)
         self.tolerance.valueChanged.connect(self.update_peak_advice)
         self.tolerance.hide()
-        result_row.addWidget(self.tolerance)
+        stage_head.addWidget(self.tolerance)
         self.green_button = button('填入试调 G', self.fill_green)
-        result_row.addWidget(self.green_button)
-        right.addLayout(result_row)
-        right.addWidget(self.plot, 1)
-        scroll.setWidget(content)
-        self.splitter.addWidget(scroll)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([275, 980])
-        self.tuning_viewport = scroll.viewport()
-        self.tuning_viewport.installEventFilter(self)
-        layout.addWidget(self.splitter, 1)
-        actions = QHBoxLayout()
+        self.green_button.setProperty('link', True)
+        stage_head.addWidget(self.green_button)
+
+        self.consistency_button = button('各路峰高', self.show_consistency)
+        self.consistency_button.setProperty('ghost', True)
+        stage_head.addWidget(self.consistency_button)
+        details_btn = button('详情')
+        details_btn.setProperty('ghost', True)
+        details_menu = QMenu(details_btn)
+        details_menu.addAction('仪器表格指标…', self.show_metrics)
+        details_menu.addAction('本组测量历史…', self.show_measurements)
+        details_menu.addAction('全部档位表…', self.show_levels)
+        details_btn.setMenu(details_menu)
+        stage_head.addWidget(details_btn)
+        self.plot = SpectrumPlot()
+        self.plot.focus.toggled.connect(self.focus_plot)
+        stage_head.addWidget(self.plot.focus)
+        stage_layout.addWidget(stage_tools)
+
+        self.plot_card = card('card')
+        plot_card_layout = QVBoxLayout(self.plot_card)
+        plot_card_layout.setContentsMargins(12, 10, 12, 8)
+        plot_card_layout.setSpacing(4)
+        plot_card_layout.addWidget(self.plot, 1)
+        meta_row = QHBoxLayout()
+        self.metrics = label('尚无实测', role='muted')
+        self.metrics.setWordWrap(True)
+        meta_row.addWidget(self.metrics, 1)
+        self.kpi_align = label('待实测对齐', role='muted')
+        self.kpi_align.setFont(mono_font(11))
+        meta_row.addWidget(self.kpi_align)
+        plot_card_layout.addLayout(meta_row)
+        stage_layout.addWidget(self.plot_card, 1)
+        layout.addWidget(stage, 1)
+
+        # 3. 右栏：三步操作检查器 (300px)
+        self.inspector_panel = card('inspectorPanel')
+        self.inspector_panel.setFixedWidth(300)
+        insp_layout = QVBoxLayout(self.inspector_panel)
+        insp_layout.setContentsMargins(0, 0, 0, 0)
+        insp_layout.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName('scrollContent')
+        right = QVBoxLayout(content)
+        right.setContentsMargins(14, 14, 14, 14)
+        right.setSpacing(12)
+
+        self.levels = LevelInputs(orientation='vertical')
+        self.levels.fill_suggestions.show()
+        self.levels.fill_requested.connect(self.fill_prediction)
+        self.levels.suggestion_changing.connect(self.clear_trial_file)
+        self.levels.changed.connect(self.input_changed)
+        right.addWidget(self.levels)
+        self.hint = label('', role='muted')
+        self.hint.setWordWrap(True)
+        right.addWidget(self.hint)
+        self.saved_actual = label('', role='muted')
+        self.saved_actual.setWordWrap(True)
+        right.addWidget(self.saved_actual)
+
+        right.addWidget(divider())
+
+        source_head = QHBoxLayout()
+        source_head.addWidget(label('② 实测采集与文件', role='sectionTitle'), 1)
+        self.group_capture = button('下发采集…', self.light_control)
+        self.group_capture.setProperty('link', True)
+        source_head.addWidget(self.group_capture)
+        right.addLayout(source_head)
+        self.file = FileInput()
+        self.file.changed.connect(self.input_changed)
+        right.addWidget(self.file)
+        from qt_ohsp import OhspCapture
+        self.ohsp = OhspCapture(self, compact=True)
+        self.ohsp.mode_changed.connect(self.update_hardware_status)
+        self.update_hardware_status()
+        self.ohsp.runner.completed.connect(self._tool_work_finished)
+        right.addWidget(self.ohsp)
+
+        right.addWidget(divider())
+
+        right.addWidget(label('③ 优化工具', role='sectionTitle'))
         self.refine_button = button('小步调优建议')
         refine_menu = QMenu(self.refine_button)
         refine_menu.addAction('固定橙光 · 只调其余四路', lambda: self.refine(fixed_orange=True))
         refine_menu.addAction('可调橙光 · 五路联调', lambda: self.refine(fixed_orange=False))
         refine_menu.addAction('固定 A、G · 调 R、B、UV', lambda: self.refine(fixed_orange=True, fixed_green=True))
         self.refine_button.setMenu(refine_menu)
-        actions.addWidget(self.refine_button)
+        right.addWidget(self.refine_button)
         self.discard_button = button('恢复已保存输入', self.discard_draft)
-        actions.addWidget(self.discard_button)
+        self.discard_button.setProperty('ghost', True)
+        right.addWidget(self.discard_button)
+        right.addStretch(1)
+        scroll.setWidget(content)
+        insp_layout.addWidget(scroll, 1)
+
+        action_bar = card('footerBar')
+        action_box = QVBoxLayout(action_bar)
+        action_box.setContentsMargins(14, 10, 14, 12)
+        action_box.setSpacing(8)
         self.group_status = label('', role='muted')
         self.group_status.setWordWrap(True)
-        actions.addWidget(self.group_status, 1)
+        action_box.addWidget(self.group_status)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.save_button = button('保存并比较', self.save_measurement, primary=True)
         self.save_button.setToolTip('保存本次实测并比较（Ctrl+S）')
         self.confirm_button = button('确认并下一组', self.confirm_next)
-        actions.addWidget(self.save_button)
-        actions.addWidget(self.confirm_button)
-        layout.addLayout(actions)
+        actions.addWidget(self.save_button, 1)
+        actions.addWidget(self.confirm_button, 1)
+        action_box.addLayout(actions)
+        insp_layout.addWidget(action_bar)
+        layout.addWidget(self.inspector_panel)
         return page
 
     def notify(self, text):
@@ -299,17 +510,14 @@ class ProductionWindow(QMainWindow):
             self.status_animation.start()
 
     def focus_plot(self, focused):
+        self.inspector_panel.setVisible(not focused)
         for widget in (self.levels, self.file, self.ohsp):
             widget.setVisible(not focused)
         self.hint.setVisible(not focused and bool(self.hint.text()))
         self.saved_actual.setVisible(bool(self._dirty and self.saved_actual.text()) and not focused)
-        self.group_table.setVisible(not focused and self.width() >= 1040)
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize and watched is getattr(self, 'tuning_viewport', None):
-            self.source_row.setDirection(QBoxLayout.Direction.LeftToRight if event.size().width() >= 800
-                                         else QBoxLayout.Direction.TopToBottom)
-        return super().eventFilter(watched, event)
+        show_sidebar = not focused and self.width() >= 1040
+        self.sidebar_panel.setVisible(show_sidebar)
+        self.group_table.setVisible(show_sidebar)
 
     def _run(self, key, function, success, *, context=None):
         if self.runner.busy(key):
@@ -377,6 +585,10 @@ class ProductionWindow(QMainWindow):
         dialog.setWindowIcon(self.windowIcon())
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._tools[key] = dialog
+        for plot in dialog.findChildren(SpectrumPlot):
+            plot.apply_theme(self.store.preference('theme', 'light'))
+        if key == '光源控制':
+            dialog.connection_changed.connect(self.update_hardware_status)
         dialog.finished.connect(lambda _: self._tools.pop(key, None))
         if hasattr(dialog, 'runner'):
             dialog.runner.completed.connect(self._tool_work_finished)
@@ -571,16 +783,22 @@ class ProductionWindow(QMainWindow):
             if index >= 0:
                 self.group_combo.setItemText(index, f'第{index+1}组 · 输入未保存')
             done = sum(row['status'] == '已确认' for row in self.group_model.rows)
-            self.progress.setText(f'分组调测  {done}/{len(self.group_model.rows)} 已确认')
+            self.progress.setText(f'分组 {done}/{len(self.group_model.rows)}')
+            self.progress_bar.setRange(0, max(1, len(self.group_model.rows)))
+            self.progress_bar.setValue(done)
         self.autosave.start()
         self.refresh_actions()
 
     def fill_prediction(self):
         if not self.batch or not self.levels.fill_suggestions.isEnabled():
             return
-        group = get_group(self.batch, self.group)
-        if group.complete:
-            self.apply_prediction(tuple(c.suggested for c in group.channels))
+        if self._level_advice and self._level_advice.levels:
+            self.apply_prediction(self._level_advice.levels)
+
+    def clear_trial_file(self):
+        # The accompanying level edit emits the single consolidated draft change.
+        with QSignalBlocker(self.file):
+            self.file.set_value('', '')
 
     def apply_prediction(self, values, *, context=None):
         """Explicit user action changes draft inputs only, never a measurement."""
@@ -599,7 +817,7 @@ class ProductionWindow(QMainWindow):
         self._loading = True
         try:
             self.levels.set_values(values)
-            self.file.set_value('', '')
+            self.clear_trial_file()
             self.levels.clear_error()
         finally:
             self._loading = False
@@ -659,6 +877,17 @@ class ProductionWindow(QMainWindow):
         try:
             self.task = self.store.get_task(self.task['id'])
             rows = self.store.summaries(self.task['id'], self.batch)
+            for row in rows:
+                event = row['confirmed_event']
+                if event == 'anchor':
+                    row['confirmed_levels'] = self.batch.anchor_levels
+                elif event:
+                    key = self.task['id'], row['id']
+                    if self._record_cache.get(key, (None, ''))[1] != event:
+                        self._record_cache[key] = self.store.latest_acquisition(*key)
+                    record, token = self._record_cache[key]
+                    if token == event:
+                        row['confirmed_levels'] = record.actual_levels
             self.group_model.replace(rows)
             same_groups = [self.group_combo.itemData(i) for i in range(self.group_combo.count())] == [
                 row['id'] for row in rows]
@@ -671,7 +900,9 @@ class ProductionWindow(QMainWindow):
                 else:
                     self.group_combo.addItem(text, row['id'])
             done = sum(row['status'] == '已确认' for row in rows)
-            self.progress.setText(f'分组调测  {done}/{len(rows)} 已确认')
+            self.progress.setText(f'分组 {done}/{len(rows)}')
+            self.progress_bar.setRange(0, max(1, len(rows)))
+            self.progress_bar.setValue(done)
             if self.group in group_ids(self.batch):
                 index = group_ids(self.batch).index(self.group)
                 self.group_table.selectRow(index)
@@ -692,6 +923,7 @@ class ProductionWindow(QMainWindow):
             return
         self.ohsp.cancel()
         self._loading = True
+        self._level_advice = None
         try:
             if not self.persist_draft():
                 return False
@@ -725,9 +957,10 @@ class ProductionWindow(QMainWindow):
                 self.file.set_value(
                     measured.input_file.path if measured is not None and measured.input_file else '',
                     dict(measured.metadata).get('选择的强度列', '') if measured is not None else '')
-            self.levels.set_suggestions(
-                tuple(c.suggested for c in group.channels) if group.complete else ())
-            self.group_title.setText(f'第{number}组' + (' · 本台匹配基准' if identity == 3 else ''))
+            advice = level_advice(self.batch, group, self.group_model.rows)
+            self._level_advice = advice
+            self.levels.set_suggestions(advice.levels)
+            self.group_title.setText(f'第{number}组' + (' · 本台匹配基准' if identity == self.batch.anchor_group else ''))
             peaks, previous, error = self.group_peaks(measured, actual, token)
             if measured is not None and comparison is None:
                 self.plot.canvas.show_series(
@@ -735,14 +968,17 @@ class ProductionWindow(QMainWindow):
                     ylabel=measured.unit or '实测强度', lock=self.plot.lock.isChecked(), peaks=peaks,
                     keys=('measured',))
             else:
-                self.plot.show_data(comparison, self.batch.standard, group.shape_comparison, peaks=peaks)
-            self._comparison_summary = (
-                f'面积重合 {comparison.overlap:.2f}%    相对RMSE {comparison.relative_rmse:.2f}%'
-                f'    评价 {comparison.wavelengths[0]:g}–{comparison.wavelengths[-1]:g} nm'
+                self.plot.show_data(comparison, self.batch.standard,
+                                    group.shape_comparison if advice.source != '已确认组推算' else None, peaks=peaks)
+            self.kpi_overlap.setText(f'{comparison.overlap:.2f}%' if comparison else '—')
+            self.kpi_rmse.setText(f'{comparison.relative_rmse:.2f}%' if comparison else '—')
+            self.kpi_align.setText(
+                f'评价 {comparison.wavelengths[0]:g}–{comparison.wavelengths[-1]:g} nm'
+                + (f' · ×{comparison.gain:.3f}' if comparison.alignment_sample else '')
                 if comparison else '尚无可比较的实测')
             self._peak_feedback = peaks, previous, error
             self.update_peak_advice()
-            self.hint.setText('' if group.complete else '本组手动调测 · ' + group.model_note)
+            self.hint.setText(advice.note)
             self.hint.setVisible(bool(self.hint.text()) and not self.plot.focus.isChecked())
             self._navigation_pending = (self.task['id'], identity)
             self.navigation_save.start()
@@ -774,7 +1010,7 @@ class ProductionWindow(QMainWindow):
             prior = self.store.previous_acquisition(self.task['id'], self.group, token)
             if prior is not None:
                 old_levels, old_spectrum = prior.actual_levels, prior.measured
-            elif self.group == 3:
+            elif self.group == self.batch.anchor_group:
                 old_levels, old_spectrum = self.batch.anchor_levels, self.batch.anchor_measured
             else:
                 old_levels, old_spectrum = (), None
@@ -793,13 +1029,14 @@ class ProductionWindow(QMainWindow):
         if peaks is not None:
             current = self._displayed_actual[2]
             trial, note = green_advice(peaks.ratio, current, self.tolerance.value()/100, previous)
-            detail = f'实测绿峰 / 橙峰  {format_peak_ratio(peaks.ratio)}    {note}'
+            detail = note
             if trial is not None and trial != current:
                 self._green_trial = trial
                 self.green_button.setText(f'填入 G {trial}')
         self.green_button.setVisible(self._green_trial is not None)
         self.green_button.setEnabled(self._green_trial is not None and self.refine_button.isEnabled())
-        self.metrics.setText('\n'.join(filter(None, (self._comparison_summary, detail))))
+        self.kpi_peak_ratio.setText(format_peak_ratio(peaks.ratio) if peaks is not None else '—')
+        self.metrics.setText(detail)
 
     def refresh_actions(self):
         if not hasattr(self, 'save_button'):
@@ -825,8 +1062,8 @@ class ProductionWindow(QMainWindow):
         self.confirm_button.setEnabled(
             ready and not busy and not self._dirty and self._confirm_ready
             and current.get('status') in ('待确认', '待复核'))
-        self.add_button.setEnabled(ready and not busy)
-        self.group_import_button.setEnabled(ready and not self.runner.workers)
+        self.configure_groups_action.setEnabled(ready and not busy)
+        self.group_import_menu.menuAction().setEnabled(ready and not self.runner.workers)
         self.complete_button.setEnabled(
             ready and not busy and not self._dirty and bool(self.group_model.rows)
             and all(row['status'] == '已确认' for row in self.group_model.rows))
@@ -839,10 +1076,10 @@ class ProductionWindow(QMainWindow):
         self.levels.setEnabled(ready and not busy)
         self.file.setEnabled(ready and not busy)
         self.ohsp.capture.setEnabled(bool(ready and not busy and not self.levels.invalid_reason()))
-        available = bool(self.batch and self.group and get_group(self.batch, self.group).complete)
+        available = bool(self.batch and self.group and self._level_advice and self._level_advice.levels)
         self.levels.fill_suggestions.setEnabled(ready and not busy and available)
         self.levels.fill_suggestions.setToolTip(
-            '将建议填入本组输入；调光后选择新实测文件再保存。' if available else '本组没有完整可用的预测档位')
+            self._level_advice.source + ' · 填入后需实测' if available else '本组暂无完整建议档位')
         review = not self._dirty and current.get('status') in ('待确认', '待复核')
         primary = None
         if ready and not busy:
@@ -864,6 +1101,12 @@ class ProductionWindow(QMainWindow):
                                       reason or ('输入未保存' if self._dirty else current.get('status', '')))
         if '光源控制' in self._tools:
             self._tools['光源控制'].sync()
+
+    def update_hardware_status(self):
+        light = self._tools.get('光源控制')
+        light_text = f'光源 {light.port.port}' if getattr(light, 'port', None) else '光源未连接'
+        ohsp_text = 'USB 直采' if self.ohsp.usb else 'OHSP 备用'
+        self.hardware_chip.setText(f'{light_text} · {ohsp_text}')
 
     def arm_confirmation(self):
         self._confirm_ready = True
@@ -1004,7 +1247,7 @@ class ProductionWindow(QMainWindow):
         self._show_tool('组配置', dialog)
 
     def _add_groups(self, position, values):
-        if self._transition or not self.add_button.isEnabled() or not self.flush():
+        if self._transition or not self.configure_groups_action.isEnabled() or not self.flush():
             return
         task_id, expected, batch, context = self.task['id'], self.task['revision'], self.batch, self.context_key()
         def done(updated):
@@ -1026,7 +1269,7 @@ class ProductionWindow(QMainWindow):
             record, token = self.store.latest_acquisition(task_id, group)
             if token != shown_token:
                 raise ValueError('当前实测已更新，请重新打开本组后计算。')
-            if record is None and group == 3:
+            if record is None and group == batch.anchor_group:
                 record = SimpleNamespace(measured=batch.anchor_measured, actual_levels=batch.anchor_levels)
             if record is None:
                 raise ValueError('请先保存本组实测。')
@@ -1034,19 +1277,28 @@ class ProductionWindow(QMainWindow):
         def done(result):
             dialog = QDialog(self)
             dialog.setWindowTitle(f'小步调优建议 · {self.identity.text()} · 第{display_number(batch, group)}组')
-            fit_window(dialog, 860, 620)
+            fit_window(dialog, 880, 640)
             layout = QVBoxLayout(dialog)
+            layout.setSpacing(10)
+            plot_card = card('card')
+            plot_layout = QVBoxLayout(plot_card)
+            plot_layout.setContentsMargins(10, 8, 10, 8)
+            plot = SpectrumPlot(show_prediction=True)
+            plot.focus.hide()
+            plot.show_data(result.before, predicted=result.after)
+            plot_layout.addWidget(plot, 1)
+            layout.addWidget(plot_card, 1)
+            summary_card = card('subtleCard')
+            summary_layout = QVBoxLayout(summary_card)
+            summary_layout.setContentsMargins(12, 8, 12, 8)
             text = label('\n'.join(
                 f'{alias}: {actual} → {suggested}' for alias, actual, suggested in
                 zip(DISPLAY_ALIASES, display_channels(result.actual_levels), display_channels(result.suggested_levels)))
                 + f'\n\n预测重合度 {result.before.overlap:.2f}% → {result.after.overlap:.2f}%'
                 + ('\n' + '\n'.join(result.notes) if result.notes else ''), role='muted')
             text.setWordWrap(True)
-            plot = SpectrumPlot(show_prediction=True)
-            plot.focus.hide()
-            plot.show_data(result.before, predicted=result.after)
-            layout.addWidget(plot, 1)
-            layout.addWidget(text)
+            summary_layout.addWidget(text)
+            layout.addWidget(summary_card)
             actions = QHBoxLayout()
             actions.addStretch()
             actions.addWidget(button('关闭', dialog.reject))
@@ -1092,7 +1344,7 @@ class ProductionWindow(QMainWindow):
         self._run('导出报告', work, lambda path: self.notify(f'报告已保存：{path}'))
 
     def import_group_files(self, *, directory=False):
-        if not self.group_import_button.isEnabled() or not self.flush():
+        if not self.group_import_menu.menuAction().isEnabled() or not self.flush():
             return
         path = (QFileDialog.getExistingDirectory(self, '选择本轮光谱目录') if directory else
                 QFileDialog.getOpenFileName(self, '选择实测档位表', '', '实测档位表 (*.csv)')[0])
@@ -1265,7 +1517,7 @@ class ProductionWindow(QMainWindow):
         if not self.batch or self._transition or self._raise_tool('各路峰高'):
             return
         from qt_channel_consistency import ChannelConsistencyDialog
-        dialog = ChannelConsistencyDialog(({}, {}, {}, (), {}), self)
+        dialog = ChannelConsistencyDialog(({}, {}, {}, (), {}), self, anchor_group=self.batch.anchor_group)
         dialog.setWindowTitle(f'各路峰高 · {self.identity.text()}')
         dialog.summary.setText('正在读取实测峰高…')
         def navigate(group):
@@ -1334,13 +1586,15 @@ class ProductionWindow(QMainWindow):
         if not self.batch:
             return
         task_id, batch = self.task['id'], self.batch
+        rows = tuple(self.group_model.rows)
         def work():
             records = group_records(batch, self.store.latest_records(task_id))
             lines = ['\t'.join(('组', '类型', *DISPLAY_ALIASES))]
             for group in batch.groups:
                 number = display_number(batch, group.number)
-                lines.append('\t'.join(map(str, (number, '建议', *(
-                    tuple(c.suggested for c in display_channels(group.channels)) if group.complete else ('—',) * 5)))))
+                advice = level_advice(batch, group, rows)
+                lines.append('\t'.join(map(str, (number, advice.source or '建议',
+                                                  *display_channels(advice.levels or ('—',) * 5)))))
                 _, actual, _, _ = current_measurement(batch, group.number, records)
                 lines.append('\t'.join(map(str, (number, '实际', *display_channels(actual or ('—',) * 5)))))
             return '\n'.join(lines)
@@ -1505,7 +1759,9 @@ class ProductionWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'group_table'):
-            self.group_table.setVisible(self.width() >= 1040 and not self.plot.focus.isChecked())
+            show_sidebar = self.width() >= 1040 and not self.plot.focus.isChecked()
+            self.sidebar_panel.setVisible(show_sidebar)
+            self.group_table.setVisible(show_sidebar)
 
     def closeEvent(self, event):
         self.ohsp.cancel()

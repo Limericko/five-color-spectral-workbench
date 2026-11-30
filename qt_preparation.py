@@ -1,6 +1,7 @@
 """Device preparation and versioned template editing forms."""
 from PySide6.QtCore import QSignalBlocker, Signal, Qt
 from serial.tools.list_ports import comports
+from production_usb import instrument_port
 import sqlite3
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QGroupBox,
@@ -8,7 +9,7 @@ from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QPlainTextEdit,
 )
 from calibration_groups import DISPLAY_CHANNELS
-from qt_components import FileInput, LevelInputs, TaskRunner, label, button, ComboBox as QComboBox
+from qt_components import FileInput, LevelInputs, TaskRunner, ChannelLabel, label, button, card, ComboBox as QComboBox
 from production_light import probe_light_sn, read_light_sn
 import group_optimization as opt
 import group_transfer as gt
@@ -82,6 +83,8 @@ class NewTaskDialog(QDialog):
         with QSignalBlocker(self.ports):
             self.ports.clear()
             for port in sorted(comports()):
+                if instrument_port(port):
+                    continue
                 self.ports.addItem(f'{port.device} · {port.description}', port.device)
             if connected and self.ports.findData(connected) < 0:
                 self.ports.addItem(connected, connected)
@@ -170,6 +173,7 @@ class PreparationForm(QWidget):
         self.scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         content = QWidget()
+        content.setObjectName('scrollContent')
         layout = QVBoxLayout(content)
         layout.setContentsMargins(6, 4, 6, 4)
         self.heading = label('本台准备', role='title')
@@ -178,6 +182,13 @@ class PreparationForm(QWidget):
         standard_layout = QVBoxLayout(standard_box)
         self.standard_info = label('', role='muted')
         self.standard_file = FileInput()
+        row = QFormLayout()
+        self.anchor_group = QSpinBox()
+        self.anchor_group.setRange(1, 11)
+        self.anchor_group.setValue(gt.ANCHOR_GROUP)
+        self.anchor_group.setAccessibleName('标准谱所属组')
+        row.addRow('标准谱所属组', self.anchor_group)
+        standard_layout.addLayout(row)
         standard_layout.addWidget(self.standard_info)
         standard_layout.addWidget(self.standard_file)
         layout.addWidget(standard_box)
@@ -196,7 +207,8 @@ class PreparationForm(QWidget):
             file.path.setAccessibleName(f'{alias} {color}标定文件')
             mapping.setAccessibleName(f'{alias} {color}逐列实际 PWM')
             mapping.setPlaceholderText('例如 173,500,718,…')
-            grid.addWidget(label(f'{alias} {color}'), row, 0)
+            channel_label = ChannelLabel(key, f'{alias} {color}')
+            grid.addWidget(channel_label, row, 0)
             grid.addWidget(file, row, 1)
             grid.addWidget(mapping, row, 2)
             self.calibration[key] = file, mapping
@@ -257,13 +269,15 @@ class PreparationForm(QWidget):
         layout.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
-        bottom = QHBoxLayout()
+        bottom_bar = card('footerBar')
+        bottom = QHBoxLayout(bottom_bar)
+        bottom.setContentsMargins(12, 8, 12, 8)
         self.status = label('填写本台准备资料。', role='muted')
         self.status.setWordWrap(True)
         self.start = button('读取标定并生成建议', self.request_generate, primary=True)
         bottom.addWidget(self.status, 1)
         bottom.addWidget(self.start)
-        outer.addLayout(bottom)
+        outer.addWidget(bottom_bar)
         for file in (self.standard_file, self.anchor_file):
             file.changed.connect(self.notify)
         self.levels.changed.connect(self.notify)
@@ -275,7 +289,21 @@ class PreparationForm(QWidget):
             widget.valueChanged.connect(self.notify)
         self.allow_low.toggled.connect(self.notify)
         self.targets.textChanged.connect(self.notify)
+        self.anchor_group.valueChanged.connect(self.change_anchor_group)
         self.refresh_options()
+
+    def change_anchor_group(self, number):
+        if self._loading:
+            return
+        self.confirm.setChecked(False)
+        self.confirm.setText(f'已核对本台匹配第{number}组标准时的实测光谱与实际档位')
+        try:
+            targets = opt.rebase_targets(self.targets.text(), number)
+        except ValueError:
+            self.status.setText(f'请检查相对输出目标，第{number}组应为1。')
+        else:
+            self.targets.setText(targets)
+        self.notify()
 
     def refresh_options(self):
         method = self.method.currentData()
@@ -285,6 +313,7 @@ class PreparationForm(QWidget):
                 self.mode.setCurrentText(gt.MATLAB_MODE)
             self.mode.setToolTip(gt.MATLAB_MODE)
         editable = not self._template_locked
+        self.anchor_group.setEnabled(editable)
         self.method.setEnabled(editable)
         self.mode.setEnabled(editable and legacy)
         self.point.setEnabled(editable and self.mode.currentText() == gt.MATLAB_MODE)
@@ -306,7 +335,7 @@ class PreparationForm(QWidget):
                     calibration={key: (file.path.text().strip(), mapping.text().strip())
                                  for key, (file, mapping) in self.calibration.items()},
                     actual=self.levels.values(), confirmed=self.confirm.isChecked(),
-                    settings=dict(mode=self.mode.currentText(), method=self.method.currentData(),
+                    settings=dict(anchor_group=self.anchor_group.value(), mode=self.mode.currentText(), method=self.method.currentData(),
                                   alignment_sample=self.point.value(), allow_low=self.allow_low.isChecked(),
                                   minimum_overlap=self.threshold.value(), targets=self.targets.text().strip()))
 
@@ -319,14 +348,16 @@ class PreparationForm(QWidget):
             self._standard = template.get('standard') if template else None
             self._layout = template.get('layout', ()) if template else ()
             self.standard_info.setText(
-                '使用已发布模板中的标准快照' if template else '只有原第3组真实标准，各组共用谱形参考')
+                '使用已发布模板中的标准快照' if template else '各组共用这条标准谱形。')
             self.standard_file.setVisible(not bool(template))
             settings = (template or {}).get('settings', values.get('settings', {}))
+            self.anchor_group.setValue(settings.get('anchor_group', gt.ANCHOR_GROUP))
             for key, (file, mapping) in self.calibration.items():
                 path, levels = values.get('calibration', {}).get(key, ('', ''))
                 file.set_value(path)
                 mapping.setText(levels)
             self.levels.set_values(values.get('actual', ()))
+            self.confirm.setText(f'已核对本台匹配第{self.anchor_group.value()}组标准时的实测光谱与实际档位')
             self.confirm.setChecked(False)  # Every preparation must be explicitly checked.
             self._template_locked = bool(template)
             self.method.setCurrentIndex(self.method.findData(settings.get('method', opt.FIXED_A)))
@@ -334,7 +365,7 @@ class PreparationForm(QWidget):
             self.point.setValue(int(settings.get('alignment_sample', 299)))
             self.allow_low.setChecked(bool(settings.get('allow_low', False)))
             self.threshold.setValue(float(settings.get('minimum_overlap', 90)))
-            self.targets.setText(settings.get('targets', opt.DEFAULT_TARGETS))
+            self.targets.setText(settings.get('targets', opt.rebase_targets(opt.DEFAULT_TARGETS, self.anchor_group.value())))
             self.refresh_options()
         finally:
             self._loading = False

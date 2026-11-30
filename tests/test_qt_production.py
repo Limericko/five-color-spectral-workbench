@@ -37,8 +37,27 @@ def pump(app, predicate, timeout=20):
     assert predicate()
 
 
+def test_preparation_selects_standard_group_and_restores_it(qapp):
+    from qt_preparation import PreparationForm
+    from group_optimization import parse_targets
+    form = PreparationForm()
+    form.load()
+    assert form.anchor_group.value() == 3
+    form.targets.setText('0.4,0.7,1,1.25,1.5,1.8,2,2.2,2.4,2.6,3')
+    form.confirm.setChecked(True)
+    form.anchor_group.setValue(4)
+    assert not form.confirm.isChecked()
+    assert parse_targets(form.targets.text(), 4)[0] == pytest.approx(0.4 / 1.25)
+    settings = form.values()['settings']
+    form.load(template={'settings': settings})
+    assert form.anchor_group.value() == 4 and not form.anchor_group.isEnabled()
+    assert form.values()['settings'] == settings
+    form.close()
+
+
 @pytest.fixture
 def window(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr('production_usb.usb_ports', lambda: [])
     store = ProductionStore(tmp_path / 'db.sqlite3')
     task = store.create_task(dict(device='TEST-001'))
     batch = synthetic_batch()
@@ -128,6 +147,7 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
     form = window.preparation
     file, mapping = form.calibration['green']
     mapping.setText('153,390')
+    window.ohsp.set_mode(False)
     window.ohsp.path = db_path = tmp_path / 'capture.db'
     with sqlite3.connect(db_path) as db:
         db.execute('CREATE TABLE hpcs_test_data (' + ','.join(COLUMNS) + ')')
@@ -154,7 +174,9 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
     dialog.send.click()
     pump(qapp, lambda: not dialog.runner.workers)
     assert frames == [level_frame(dialog.table, (0, 0, pwm, 0, 0)) for pwm in (153, 390)]
-    assert api.load_calibration_csv(file.value()[0], expected_color='green').column_levels == (153, 390)
+    curve = api.load_calibration_csv(file.value()[0], expected_color='green')
+    assert curve.column_levels == (153, 390)
+    assert {s.unit for s in curve.spectra} == {'counts/a.u.'}
     assert Path(file.value()[0]).parent == window.ohsp.csv_folder() / dialog.sn / 'PREP'
     assert not form.anchor_file.value()[0]
     levels = (718, 338, 543, 151, 37)
@@ -165,12 +187,44 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
     pump(qapp, lambda: not dialog.runner.workers)
     assert frames[-1] == level_frame(dialog.table, levels)
     assert Path(form.anchor_file.value()[0]).is_file() and not form.confirm.isChecked()
+    assert api.load_single_spectrum(form.anchor_file.value()[0]).unit == curve.unit
     previous = file.value()
     form.capture_requested.emit('green')
     dialog.send.click()
     mapping.setText('153,400')
     pump(qapp, lambda: not dialog.runner.workers)
     assert previous == file.value()
+
+
+def test_locates_live_virtualstore_db_with_one_manual_measurement(qapp, window, tmp_path, monkeypatch):
+    from datetime import datetime
+    import sqlite3
+    import struct
+    import production_ohsp as ohsp
+    from PySide6.QtWidgets import QFileDialog
+    local = tmp_path / '用户'
+    monkeypatch.setenv('LOCALAPPDATA', str(local))
+    folder = tmp_path / 'Program Files (x86)' / 'HopooColor' / 'OHSP' / 'profiles'
+    folder.mkdir(parents=True)
+    virtual = ohsp.profile_folders(folder)[-1]
+    virtual.mkdir(parents=True)
+    target = virtual / '仪器记录.db'
+    assert ohsp.install_path(target) == folder / target.name
+    for path in (target, folder / '历史.db'):
+        with sqlite3.connect(path) as db:
+            db.execute('CREATE TABLE hpcs_test_data (' + ','.join(ohsp.COLUMNS) + ')')
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(folder))
+    def measure(*_):
+        stamp = datetime.now()
+        with sqlite3.connect(target) as db:
+            db.execute('INSERT INTO hpcs_test_data VALUES (?,?,?,?,?,?,?,?,?,?,?)', (
+                1, stamp.date().isoformat(), stamp.strftime('%H:%M:%S'), 300, 950,
+                struct.pack('<901f', *([1.] * 901)), 0, 0, 0, None, 0))
+        return QMessageBox.StandardButton.Ok
+    monkeypatch.setattr(QMessageBox, 'question', measure)
+    window.ohsp.detect_database()
+    pump(qapp, lambda: window.store.preference('ohsp_path') == str(target))
+    assert window.ohsp.database_for_capture() == target and not window.ohsp.context
 
 
 def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_path):
@@ -186,6 +240,7 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     dlg.link.click()
     pump(qapp, lambda: not dlg.runner.workers)
     assert window.store.preference('light_port') == port.port
+    assert port.port in window.hardware_chip.text()
     window.levels.set_values((718, 527, 543, 151, 37))
     assert not dlg.send.isEnabled() and 'R 527档' in dlg.preview.text()
     window.levels.set_values((718, 338, 543, 151, 37))
@@ -198,6 +253,55 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     assert '串口已写入' in dlg.status.text()
     dlg.close()
     assert port.closed
+    assert '光源未连接' in window.hardware_chip.text()
+
+
+def test_confirmed_group_trial_changes_only_current_draft(window):
+    from test_production_store import commit, measurement, revision
+    batch, store, task_id = window.batch, window.store, window.task['id']
+    for number, actual in ((5, (1300, 610, 890, 240, 70)), (6, (1490, 725, 1010, 296, 92))):
+        commit(store, task_id, measurement(batch, number, actual_levels=actual))
+        store.confirm(task_id, number, revision(store, task_id))
+    window.refresh_groups()
+    window.load_group(7)
+    assert '5、6' in window.hint.text() and window.levels.fill_suggestions.isEnabled()
+    shown = tuple(v.text() for v in window.levels.suggestions)
+    window.levels.fill_suggestions.click()
+    assert window.levels.values() == shown
+    assert store.latest_record(task_id, 7) is None
+    store.save_draft(task_id, 5, {'actual': ['4095'] * 5}, pending=True)
+    window.refresh_groups()
+    window.load_group(7)
+    assert window._level_advice.source == '模型建议'
+
+
+def test_default_usb_single_saves_current_group(qapp, window, monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime
+    from production_usb import parse_result
+    from test_production_usb import payload
+
+    class Device:
+        def measure(self):
+            return parse_result(payload(), 'OHSP350MU', 352112717, datetime.now())
+
+    @contextmanager
+    def connect(port, stop):
+        assert port == '' and not stop.is_set()
+        yield Device()
+
+    monkeypatch.setattr('qt_ohsp.open_instrument', connect)
+    capture = window.ohsp
+    assert capture.capture_source() == (None, '')
+    window.levels.set_values((718, 338, 543, 151, 37))
+    capture.arm('SN202501150004')
+    pump(qapp, lambda: not capture.runner.workers and not window.runner.workers)
+    record, = window.store.records(window.task['id'])
+    path = Path(record.measured.input_file.path)
+    assert path.is_file() and '_USB_' in path.name
+    assert record.actual_levels == (718, 338, 543, 151, 37)
+    capture.set_mode(False)
+    assert capture.capture.text() == '接收 OHSP 实测'
 
 
 def test_engineering_capture_uses_target_fields_and_shared_archive(qapp, window, monkeypatch, tmp_path):
@@ -210,6 +314,7 @@ def test_engineering_capture_uses_target_fields_and_shared_archive(qapp, window,
     sn = 'SN202501150004'
     root = tmp_path / '实测'
     root.mkdir()
+    window.ohsp.set_mode(False)
     window.ohsp.set_csv_directory(str(root))
     frames = FakePort(b'')
     rows = [None]
@@ -307,6 +412,7 @@ def test_ohsp_wait_captures_next_commit_and_cancels_on_changes(qapp, window, tmp
     import struct
     from production_ohsp import COLUMNS
     capture = window.ohsp
+    capture.set_mode(False)
     monkeypatch.setattr('qt_ohsp.QInputDialog.getText', lambda *args: ('SN202501150004', True))
     if custom_folder:
         from PySide6.QtWidgets import QFileDialog
@@ -613,7 +719,7 @@ def test_save_then_separate_confirm_and_double_activation_does_not_skip(window, 
     pump(qapp, lambda: not w.runner.workers)
     assert len(w.store.records(w.task['id'], 1)) == 1
     assert not w.store.job(w.task['id'])['finals']
-    assert '100.00%' in w.metrics.text()
+    assert w.kpi_overlap.text() == '100.00%'
     pump(qapp, lambda: w.confirm_button.isEnabled())
     assert w.confirm_button.property('primary') and not w.save_button.property('primary')
     w.confirm_next()
@@ -666,7 +772,7 @@ def test_import_eleven_in_production_then_retest(window, qapp, tmp_path, monkeyp
                       encoding='gb18030')
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(tmp_path))
     def run_import():
-        w.group_import_button.menu().actions()[1].trigger()
+        w.group_import_menu.actions()[1].trigger()
         pump(qapp, lambda: not w.runner.workers)
     run_import()
     assert len(w.store.records(w.task['id'])) == 11
@@ -693,7 +799,7 @@ def test_import_raw_groups_preserves_pending_and_leaves_levels_blank(window, qap
         (tmp_path/name).write_bytes(mix.read_bytes())
     w.file.set_value('本组已有草稿.csv')
     monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(tmp_path))
-    w.group_import_button.menu().actions()[1].trigger()
+    w.group_import_menu.actions()[1].trigger()
     pump(qapp, lambda: not w.runner.workers)
     assert not w.store.records(w.task['id'])
     assert w.group == 11 and w._dirty and w.levels.values() == ('',)*5
@@ -778,12 +884,37 @@ def test_missing_file_keeps_levels_and_draft(window, qapp):
     assert not w.store.records(w.task['id'])
 
 
+def test_single_suggestion_requires_fresh_measurement(window, tmp_path):
+    w = window
+    path = measurement_file(tmp_path, w.batch)
+    w.levels.set_values(w.batch.anchor_levels)
+    w.file.set_value(path, '2')
+    suggestion = w.levels._suggestion_by_key['red']
+    assert suggestion.text().isdecimal() and suggestion.text() != w.levels._edit_by_key['red'].text()
+    QTest.mouseClick(suggestion, Qt.MouseButton.LeftButton)
+    assert w.file.value() == ('', '') and not w.save_button.isEnabled()
+    w.save_measurement()
+    assert not w.store.records(w.task['id'])
+    w.file.set_value(path, '2')
+    QTest.mouseClick(suggestion, Qt.MouseButton.LeftButton)
+    assert w.file.value() == (str(path), '2') and w.save_button.isEnabled()
+
+
+def test_capture_mode_is_immediately_visible(window):
+    for usb in (False, True):
+        window.ohsp.modes.actions()[0 if usb else 1].trigger()
+        mode = 'USB' if usb else 'OHSP'
+        assert mode in window.hardware_chip.text() and mode in window.ohsp.capture.text()
+
+
 def test_narrow_window_keeps_actions_and_chart_band(window, qapp):
     w = window
+    w.load_group(w.batch.anchor_group)
     w.resize(760, 550)
     qapp.processEvents()
     assert not w.group_table.isVisible()
-    for widget in (w.save_button, w.confirm_button, w.group_combo):
+    for widget in (w.save_button, w.confirm_button, w.group_combo, w.previous_button,
+                   w.round_operations, w.complete_button):
         assert widget.isVisible()
         rectangle = widget.rect()
         assert w.rect().contains(widget.mapTo(w, rectangle.topLeft()))
@@ -791,6 +922,11 @@ def test_narrow_window_keeps_actions_and_chart_band(window, qapp):
     assert w.plot.canvas.axis.get_xlim() == (390., 700.)
     assert not next(a for a in w.plot.visibility.menu().actions() if a.text() == '预测谱形').isChecked()
     assert not w.plot.canvas.theory.get_visible()
+    assert w.group_title.width() >= w.group_title.sizeHint().width()
+    assert w.group_import_menu.menuAction() in w.round_operations.menu().actions()
+    assert w.configure_groups_action in w.round_operations.menu().actions()
+    w.previous_button.click()
+    assert w._tools['本台准备', w.task['id']].isVisible()
 
 
 def test_consistency_uses_saved_groups_and_jumps_to_selected(window, qapp, tmp_path):
@@ -913,7 +1049,13 @@ def test_actuals_are_restored_on_reopen_and_completed_tasks_readonly(window, qap
         w.store.commit_measurement(identity, record, w.store.get_task(identity)['revision'],
                                     dict(path='', column='', actual=list(map(str, w.batch.anchor_levels))))
         w.store.confirm(identity, group.number, w.store.get_task(identity)['revision'])
-    w.store.complete(identity, w.store.get_task(identity)['revision'])
+    w.refresh_groups()
+    w.load_group(w.group)
+    w.resize(760, 550)
+    qapp.processEvents()
+    assert w.complete_button.isVisible() and w.complete_button.isEnabled()
+    QTest.mouseClick(w.complete_button, Qt.MouseButton.LeftButton)
+    assert w.store.get_task(identity)['status'] == '已完成'
     w.open_task(identity)
     pump(qapp, lambda: not w.runner.workers)
     assert w.task['status'] == '已完成'
@@ -1189,6 +1331,11 @@ def test_plot_zoom_axes_history_and_pan_restore_without_changing_scores(window, 
     assert canvas.axis.get_xlim()[1]-canvas.axis.get_xlim()[0] < 310
     canvas._flush_wheel()
     x_only = canvas._view()
+    bar = w.plot.color_bar
+    low, high = x_only[0]
+    wave = low + .25 * (high - low)
+    bar.set_wavelength(wave)
+    assert bar._cursor_fraction == pytest.approx(.25)
     canvas._scroll(scroll_event(canvas, key='control'))
     assert canvas.axis.get_xlim() == x_only[0]
     assert canvas.axis.get_ylim() != x_only[1]
@@ -1201,11 +1348,14 @@ def test_plot_zoom_axes_history_and_pan_restore_without_changing_scores(window, 
     canvas._press(mouse_event(canvas, *center))
     canvas._move(mouse_event(canvas, center[0]+15, center[1]+12))
     assert canvas.axis.get_xlim() != zoomed[0] and canvas.axis.get_ylim() != zoomed[1]
+    np.testing.assert_allclose(bar._view, canvas.axis.get_xlim())
     canvas._release(mouse_event(canvas, center[0]+15, center[1]+12))
     canvas.navigate(-1)
     np.testing.assert_allclose(canvas._view(), zoomed)
+    np.testing.assert_allclose(bar._view, zoomed[0])
     canvas.reset()
     np.testing.assert_allclose(canvas._view(), before)
+    np.testing.assert_allclose(bar._view, before[0])
     assert w.metrics.text() == metrics
     np.testing.assert_array_equal(canvas.reference.get_ydata(), reference)
 
@@ -1434,3 +1584,21 @@ def test_window_size_restore_keeps_buttons_inside_screen(window, qapp):
     for control in (w.save_button, w.confirm_button, w.complete_button):
         assert w.screen().availableGeometry().contains(
             control.mapToGlobal(control.rect().bottomRight()))
+
+
+def test_theme_switch_updates_canvas_and_persists(window, qapp):
+    from qt_components import theme_tokens
+    w = window
+    assert w.store.preference('theme', 'light') == 'light'
+    w.engineering.theme_choice.setCurrentIndex(w.engineering.theme_choice.findData('dark'))
+    qapp.processEvents()
+    assert w.store.preference('theme') == 'dark'
+    assert w.plot.canvas.figure.get_facecolor()[:3] != (1.0, 1.0, 1.0)
+    w.single_analysis()
+    child = w._tools['单组分析'].plot.canvas.figure
+    assert child.get_facecolor() == w.plot.canvas.figure.get_facecolor()
+    w.engineering.theme_choice.setCurrentIndex(w.engineering.theme_choice.findData('light'))
+    qapp.processEvents()
+    assert w.store.preference('theme') == 'light'
+    assert child.get_facecolor() == w.plot.canvas.figure.get_facecolor()
+    assert theme_tokens('light')['plot_bg'] == '#FFFFFF'
