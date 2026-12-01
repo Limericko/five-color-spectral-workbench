@@ -26,6 +26,10 @@ def synthetic_batch():
 
 def run(app, folder):
     assert not app.windowIcon().pixmap(32, 32).isNull(), '生产图标未加载'
+    from PySide6.QtGui import QIcon
+    for name in ('step-up.svg', 'step-down.svg'):
+        arrow = QIcon(str(Path(__file__).parent / 'data' / 'icons' / name)).pixmap(12, 8)
+        assert not arrow.isNull(), f'控件箭头未加载：{name}'
     import sys
     import spectral_core as api
     from production_store import ProductionStore

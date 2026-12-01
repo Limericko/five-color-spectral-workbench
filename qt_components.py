@@ -5,7 +5,7 @@ from datetime import datetime
 from PySide6.QtCore import (
     Qt, Signal, QTimer, QObject, QRunnable, Slot, QThreadPool, QSignalBlocker, QSize, QRect, QPointF, QEvent,
 )
-from PySide6.QtGui import QIntValidator, QFont, QPainter, QColor, QPolygonF
+from PySide6.QtGui import QIntValidator, QFont, QPainter, QColor
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QLabel, QLineEdit, QFrame,
     QPushButton, QFileDialog, QComboBox, QApplication, QSizePolicy, QListView,
@@ -113,6 +113,7 @@ def theme_tokens(theme='light'):
 def build_style(theme='light'):
     """Build the full Qt stylesheet from semantic theme tokens."""
     t = theme_tokens(theme)
+    icons = (Path(__file__).resolve().parent / 'data' / 'icons').as_posix()
     return f"""
 QWidget {{ font-family: 'Microsoft YaHei UI'; font-size: 13px; color: {t['text']}; }}
 QMainWindow, QDialog {{ background: {t['bg']}; }}
@@ -193,14 +194,16 @@ QPushButton[primary="true"]:disabled {{
     background: {t['primary_disabled']}; border-color: {t['primary_disabled']}; color: {t['surface']};
 }}
 QPushButton[nav="true"] {{
-    background: transparent; color: {t['text_muted']}; border: 0; border-radius: 6px;
+    background: transparent; color: {t['text_muted']}; border: 1px solid transparent; border-radius: 6px;
     padding: 5px 12px; font-size: 12px; font-weight: 500;
 }}
-QPushButton[nav="true"]:hover {{ color: {t['text']}; }}
+QPushButton[nav="true"]:hover {{ background: {t['surface_muted']}; color: {t['text']}; }}
 QPushButton[nav="true"]:checked {{
-    background: {t['surface']}; color: {t['text']}; font-weight: 600;
-    border: 1px solid {t['border']};
+    background: {t['primary_soft']}; color: {t['primary']}; font-weight: 600;
+    border-color: {t['primary_border']};
 }}
+QPushButton[nav="true"]:focus {{ border-color: {t['primary']}; padding: 5px 12px; }}
+QPushButton[nav="true"]:pressed {{ background: {t['selection_bg']}; border-color: {t['primary']}; }}
 QPushButton[ghost="true"] {{
     background: transparent; color: {t['text_muted']}; border: 0; border-radius: 6px;
     padding: 4px 8px; font-size: 12px;
@@ -226,6 +229,11 @@ QPushButton[chip="true"] {{
     padding: 4px 10px; font-size: 12px; color: {t['text_muted']};
 }}
 QPushButton[chip="true"]:hover {{ background: {t['surface_muted']}; color: {t['text']}; }}
+QPushButton:has-menu {{ padding-right: 22px; }}
+QPushButton::menu-indicator {{
+    image: url("{icons}/step-down.svg"); width: 11px; height: 8px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 6px;
+}}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
     background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
     border-radius: 7px; padding: 5px 8px; min-height: 20px; selection-background-color: {t['primary']};
@@ -234,13 +242,30 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 2px solid {t['primary']}; padding: 4px 7px;
 }}
+QSpinBox, QDoubleSpinBox {{ padding-right: 27px; }}
+QSpinBox:focus, QDoubleSpinBox:focus {{ padding-right: 26px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+    subcontrol-origin: padding; width: 23px;
+    border: 0; border-left: 1px solid {t['border_strong']}; background: {t['surface_alt']};
+}}
+QAbstractSpinBox::up-button {{ subcontrol-position: top right; border-top-right-radius: 6px; }}
+QAbstractSpinBox::down-button {{
+    subcontrol-position: bottom right; border-bottom-right-radius: 6px;
+    border-top: 1px solid {t['border']};
+}}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: {t['primary_soft']}; }}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{ background: {t['primary_border']}; }}
+QAbstractSpinBox::up-button:off, QAbstractSpinBox::down-button:off {{ background: {t['surface_muted']}; }}
+QAbstractSpinBox::up-arrow {{ image: url("{icons}/step-up.svg"); width: 12px; height: 8px; }}
+QAbstractSpinBox::down-arrow {{ image: url("{icons}/step-down.svg"); width: 12px; height: 8px; }}
+QAbstractSpinBox::up-arrow:off, QAbstractSpinBox::down-arrow:off {{ width: 9px; height: 6px; }}
 QComboBox {{ padding-right: 24px; }}
 QComboBox:focus {{ padding-right: 23px; }}
 QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: top right; width: 20px;
     border-left: 1px solid {t['border']};
 }}
-QComboBox::down-arrow {{ image: none; width: 0px; height: 0px; }}
+QComboBox::down-arrow {{ image: url("{icons}/step-down.svg"); width: 12px; height: 8px; }}
 QComboBox QAbstractItemView {{
     background: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};
     outline: 0; selection-background-color: {t['primary']}; selection-color: {t['primary_fg']};
@@ -428,18 +453,6 @@ class ComboBox(QComboBox):
         size = self.sizeHint()
         size.setWidth(min(240, size.width()))
         return size
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        # The stylesheet owns the drop-down border; paint a DPI-independent indicator.
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor('#60777c' if self.isEnabled() else '#a6b3b5'))
-        x = self.width()-12 if self.layoutDirection() == Qt.LayoutDirection.LeftToRight else 12
-        y = self.height()/2
-        painter.drawPolygon(QPolygonF((QPointF(x-4, y-2), QPointF(x+4, y-2), QPointF(x, y+2))))
-        painter.end()
 
     def showPopup(self):
         if self.count():

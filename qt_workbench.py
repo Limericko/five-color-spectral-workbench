@@ -27,7 +27,7 @@ from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, form
 from production_advice import level_advice
 import production_service as service
 
-VERSION = '2026.11.30.1 RC32'
+VERSION = '2026.12.01.1 RC33'
 
 
 def display_levels(values):
@@ -76,11 +76,6 @@ class ProductionWindow(QMainWindow):
         top = QHBoxLayout(header_bar)
         top.setContentsMargins(16, 6, 16, 6)
         top.setSpacing(12)
-        brand = label('5', role='title')
-        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand.setFixedSize(22, 22)
-        set_badge(brand, 'primary')
-        top.addWidget(brand)
         top.addWidget(label('五色光源', role='sectionTitle'))
 
         nav_pill = card('navPill')
@@ -374,6 +369,8 @@ class ProductionWindow(QMainWindow):
         stage_head.addWidget(rmse_box)
         stage_head.addWidget(ratio_box)
         self.tolerance = QDoubleSpinBox()
+        self.tolerance.setAccessibleName('绿橙峰等高容差')
+        self.tolerance.setToolTip('绿橙峰等高容差（%），可直接输入或用箭头调整')
         self.tolerance.setRange(0, 50)
         self.tolerance.setPrefix('±')
         self.tolerance.setSuffix('%')
