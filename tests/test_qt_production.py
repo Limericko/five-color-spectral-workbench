@@ -153,6 +153,7 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
         db.execute('CREATE TABLE hpcs_test_data (' + ','.join(COLUMNS) + ')')
     frames = []
     class Port:
+        port = 'COM_TEST'
         def write(self, frame):
             frames.append(frame)
             return len(frame)
@@ -169,15 +170,15 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
     monkeypatch.setattr(capture, 'start_single_test', single_test)
     form.calibration_buttons['green'].click()
     dialog = window._tools['光源控制']
-    dialog.port, dialog.table, dialog.sn = Port(), read_table(), 'SN202501150004'
+    dialog.light.port, dialog.light.table, dialog.light.sn = Port(), read_table(), 'SN202501150004'
     dialog.sync()
     dialog.send.click()
     pump(qapp, lambda: not dialog.runner.workers)
-    assert frames == [level_frame(dialog.table, (0, 0, pwm, 0, 0)) for pwm in (153, 390)]
+    assert frames == [level_frame(dialog.light.table, (0, 0, pwm, 0, 0)) for pwm in (153, 390)]
     curve = api.load_calibration_csv(file.value()[0], expected_color='green')
     assert curve.column_levels == (153, 390)
     assert {s.unit for s in curve.spectra} == {'counts/a.u.'}
-    assert Path(file.value()[0]).parent == window.ohsp.csv_folder() / dialog.sn / 'PREP'
+    assert Path(file.value()[0]).parent == window.ohsp.csv_folder() / dialog.light.sn / 'PREP'
     assert not form.anchor_file.value()[0]
     levels = (718, 338, 543, 151, 37)
     form.levels.set_values(levels)
@@ -185,7 +186,7 @@ def test_preparation_capture_isolates_pwm_and_fills_only_its_input(qapp, window,
     form.capture_requested.emit('anchor')
     dialog.send.click()
     pump(qapp, lambda: not dialog.runner.workers)
-    assert frames[-1] == level_frame(dialog.table, levels)
+    assert frames[-1] == level_frame(dialog.light.table, levels)
     assert Path(form.anchor_file.value()[0]).is_file() and not form.confirm.isChecked()
     assert api.load_single_spectrum(form.anchor_file.value()[0]).unit == curve.unit
     previous = file.value()
@@ -237,6 +238,8 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     monkeypatch.setattr(light, 'connect_light', lambda *_: (port, 'SN202501150004'))
     window.light_control()
     dlg = window._tools['光源控制']
+    captures = []
+    monkeypatch.setattr(window.ohsp, 'arm', lambda *args: captures.append(args))
     dlg.link.click()
     pump(qapp, lambda: not dlg.runner.workers)
     assert window.store.preference('light_port') == port.port
@@ -251,9 +254,74 @@ def test_light_control_uses_visible_group_draft(qapp, window, monkeypatch, tmp_p
     assert port.frames == [bytes.fromhex('FE01 134E 29EF 1F3C 0AA9 02A6 55EF0D0A')]
     assert window.file.value() == ('', '') and not window.save_button.isEnabled()
     assert '串口已写入' in dlg.status.text()
+    assert not captures
     dlg.close()
+    assert not port.closed and port.port in window.hardware_chip.text()
+    window.light_control()
+    reopened = window._tools['光源控制']
+    assert reopened.send.isEnabled() and reopened.link.text() == '断开串口'
+    reopened.link.click()
     assert port.closed
     assert '光源未连接' in window.hardware_chip.text()
+
+
+def test_manual_table_follows_light_sn_across_tools_and_reconnect(window, qapp, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import qt_light_control as light
+    from test_production_light import FakePort
+    path = tmp_path / '厂家命令表.csv'
+    path.write_bytes(light.DEFAULT_TABLE.read_bytes())
+    sn = 'SN202605070061'
+    opened = []
+
+    def connect(*_):
+        port = FakePort(sn.encode())
+        opened.append(port)
+        return port, sn
+
+    monkeypatch.setattr(light, 'comports', lambda: [SimpleNamespace(device='COM_TEST', description='test')])
+    monkeypatch.setattr(light, 'connect_light', connect)
+    monkeypatch.setattr(light.QFileDialog, 'getOpenFileName', lambda *args: (str(path), ''))
+    window.light_control()
+    dlg = window._tools['光源控制']
+
+    def toggle():
+        dlg.link.click()
+        pump(qapp, lambda: not dlg.runner.workers)
+
+    toggle()
+    assert not window.light.table
+    dlg.select_table.click()
+    table = window.light.table
+    assert len(table) == 4096
+    dlg.close()
+    window.new_task()
+    create = window._tools['开始一台']
+    pump(qapp, lambda: not window.light.runner.workers)
+    assert create.fields['device'].text() == sn and not opened[0].closed
+    create.reject()
+    window.capture_for(window, '试调采集', lambda *_: None)
+    dlg = window._tools['光源控制']
+    assert dlg.light.table is table and path.name in dlg.device.text()
+    toggle()
+    assert opened[0].closed
+    toggle()
+    assert window.light.table == table and len(opened) == 2
+    dlg.device_id.setText('SN202605070062')
+    assert not dlg.on.isEnabled() and not dlg.collect.isEnabled()
+    dlg.device_id.clear()
+    toggle()
+    path.unlink()
+    toggle()
+    assert not window.light.table and dlg.select_table.isVisible()
+    toggle()
+    path.write_bytes(light.DEFAULT_TABLE.read_bytes())
+    sn = 'SN202605070062'
+    toggle()
+    assert not window.light.table and path.name not in dlg.device.text()
+    dlg.close()
+    window.close()
+    assert all(port.closed for port in opened)
 
 
 def test_confirmed_group_trial_changes_only_current_draft(window):
@@ -333,7 +401,7 @@ def test_engineering_capture_uses_target_fields_and_shared_archive(qapp, window,
     table = read_table()
     levels = (718, 338, 543, 151, 37)
     def connect(dialog):
-        dialog.port, dialog.table, dialog.sn = frames, table, sn
+        dialog.light.port, dialog.light.table, dialog.light.sn = frames, table, sn
         dialog.sync()
     for field, basis in ((owner.measured, False), (owner.sources, True)):
         next(b for b in field.findChildren(QPushButton) if b.text() == '下发采集…').click()
@@ -375,7 +443,7 @@ def test_green_retest_and_batch_capture_route_to_selected_row(qapp, window, monk
     monkeypatch.setattr('production_calibration_capture.acquire', lambda *args, **opts: path)
     source = FakePort(b'')
     def run(dialog):
-        dialog.port, dialog.table, dialog.sn = source, read_table(), 'SN202511230036'
+        dialog.light.port, dialog.light.table, dialog.light.sn = source, read_table(), 'SN202511230036'
         dialog.sync()
         assert dialog.collect.isEnabled()
         dialog.collect.click()

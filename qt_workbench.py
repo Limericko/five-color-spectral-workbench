@@ -17,6 +17,7 @@ from qt_components import (
     FileInput, LevelInputs, TaskRunner, ComboBox as QComboBox, fit_window, WrapLayout,
 )
 from qt_plot import SpectrumPlot
+from qt_light_control import LightSession
 from qt_models import SummaryModel, table
 from qt_preparation import NewTaskDialog, PreparationForm, AddGroupsDialog
 from qt_history import HistoryPage, EngineeringPage
@@ -27,7 +28,7 @@ from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, form
 from production_advice import level_advice
 import production_service as service
 
-VERSION = '2026.12.01.1 RC33'
+VERSION = '2026.12.01.2 RC34'
 
 
 def display_levels(values):
@@ -48,6 +49,9 @@ class ProductionWindow(QMainWindow):
         self._callback_depth = 0
         self._close_pending = False
         self._tools = {}
+        self.light = LightSession(self)
+        self.light.changed.connect(self.update_hardware_status)
+        self.light.runner.completed.connect(self._tool_work_finished)
         self._peak_request = 0
         self._transition = False
         self._confirm_ready = False
@@ -584,10 +588,8 @@ class ProductionWindow(QMainWindow):
         self._tools[key] = dialog
         for plot in dialog.findChildren(SpectrumPlot):
             plot.apply_theme(self.store.preference('theme', 'light'))
-        if key == '光源控制':
-            dialog.connection_changed.connect(self.update_hardware_status)
         dialog.finished.connect(lambda _: self._tools.pop(key, None))
-        if hasattr(dialog, 'runner'):
+        if hasattr(dialog, 'runner') and dialog.runner is not self.light.runner:
             dialog.runner.completed.connect(self._tool_work_finished)
         dialog.show()
 
@@ -1100,8 +1102,7 @@ class ProductionWindow(QMainWindow):
             self._tools['光源控制'].sync()
 
     def update_hardware_status(self):
-        light = self._tools.get('光源控制')
-        light_text = f'光源 {light.port.port}' if getattr(light, 'port', None) else '光源未连接'
+        light_text = f'光源 {self.light.port.port}' if self.light.port else '光源未连接'
         ohsp_text = 'USB 直采' if self.ohsp.usb else 'OHSP 备用'
         self.hardware_chip.setText(f'{light_text} · {ohsp_text}')
 
@@ -1770,7 +1771,7 @@ class ProductionWindow(QMainWindow):
         if not self.flush():
             event.ignore()
             return
-        if (self.runner.workers or self.ohsp.runner.workers or self._callback_depth or
+        if (self.runner.workers or self.light.runner.workers or self.ohsp.runner.workers or self._callback_depth or
                 any(tool.runner.workers for tool in self._tools.values() if hasattr(tool, 'runner'))):
             self._close_pending = True
             self.notify('正在完成后台任务并保存记录，完成后退出…')
@@ -1778,5 +1779,6 @@ class ProductionWindow(QMainWindow):
             return
         for dialog in list(self._tools.values()):
             dialog.close()
+        self.light.disconnect()
         self.store.set_preference('window_size', (self.width(), self.height()))
         event.accept()

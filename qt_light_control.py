@@ -3,7 +3,7 @@ from pathlib import Path
 import sqlite3
 from threading import Event
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QLineEdit
 from serial.tools.list_ports import comports
 from production_usb import instrument_port
@@ -12,9 +12,53 @@ from production_light import DEFAULT_TABLE, KNOWN_DEVICES, SOFT_ON, STANDBY, Lig
 from qt_components import ComboBox, LevelInputs, TaskRunner, button, highlight_button, label
 
 
+class LightSession(QObject):
+    """Keep one port, command table and serial queue for the workbench lifetime."""
+    changed = Signal()
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.store = window.store
+        self.port = self.table = None
+        self.sn = self.table_name = self.connect_message = ''
+        self.runner = TaskRunner(self)
+        self.runner.completed.connect(self.finished_io)
+
+    def table_key(self):
+        return f'light_manual_table/{self.sn}'
+
+    def load_table(self, path):
+        self.table = None
+        self.table_name = ''
+        self.table = read_table(path)
+        self.table_name = path.name
+
+    def disconnect(self):
+        if self.port:
+            self.port.close()
+        self.port = self.table = None
+        self.sn = self.table_name = ''
+        self.changed.emit()
+
+    def finished_io(self, action, result, error):
+        if isinstance(error, LightWriteError) or (action == '读取建档编号' and (error or result != self.sn)):
+            self.disconnect()
+        elif action == '连接光源' and not error:
+            self.port, self.sn = result
+            self.connect_message = '请为此 SN 选择厂家手动命令表。'
+            try:
+                saved = self.store.preference(self.table_key(), '')
+                if saved or self.sn in KNOWN_DEVICES:
+                    self.load_table(Path(saved) if saved else DEFAULT_TABLE)
+                    self.connect_message = '已读取 SN 和手动命令表'
+                self.store.set_preference('light_port', self.port.port)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self.connect_message = str(exc)
+            self.changed.emit()
+
+
 class LightControl(QDialog):
     progress = Signal(str)
-    connection_changed = Signal()
 
     def __init__(self, window, *, title='', received=None, initial=(), state=None, basis=False,
                  locked=(), device=None, close_on_capture=False):
@@ -28,12 +72,9 @@ class LightControl(QDialog):
         self.open_state = state() if state else None
         self.basis = basis
         self.stop_capture = Event()
-        self.port = None
-        self.sn = ''
-        self.table = None
+        self.light = window.light
         self.retired = False
-        self.capture_context = None
-        self.runner = TaskRunner(self)
+        self.runner = self.light.runner
         self.runner.completed.connect(self.finished_io)
         self.setWindowTitle('光源控制')
         self.resize(560, 290)
@@ -96,14 +137,18 @@ class LightControl(QDialog):
         self.device_id.textChanged.connect(self.sync)
         self.ports.currentIndexChanged.connect(self.sync)
         self.find_ports()
+        self.light.changed.connect(self.sync)
 
     def find_ports(self):
-        previous = self.ports.currentData() or self.window.store.preference('light_port', '')
+        previous = self.light.port.port if self.light.port else (
+            self.ports.currentData() or self.window.store.preference('light_port', ''))
         self.ports.clear()
         for info in sorted(comports()):
             if instrument_port(info):
                 continue
             self.ports.addItem(f'{info.device} · {info.description}', info.device)
+        if self.light.port and self.ports.findData(previous) < 0:
+            self.ports.addItem(previous, previous)
         idx = self.ports.findData(previous)
         self.ports.setCurrentIndex(idx if idx >= 0 or self.ports.count() != 1 else 0)
         if not self.ports.count():
@@ -113,8 +158,8 @@ class LightControl(QDialog):
         self.sync()
 
     def toggle_port(self):
-        if self.port:
-            self.disconnect_port()
+        if self.light.port:
+            self.light.disconnect()
             self.status.setText('串口已断开')
         elif self.ports.currentData() and not self.runner.workers:
             name = self.ports.currentData()
@@ -125,23 +170,14 @@ class LightControl(QDialog):
             self.status.setText('正在读取设备 SN…')
         self.sync()
 
-    def disconnect_port(self):
-        if self.port:
-            self.port.close()
-        self.port = self.table = None
-        self.connection_changed.emit()
-        self.sn = ''
-        self.device.setText('尚未连接')
-
     def choose_table(self):
         path, _ = QFileDialog.getOpenFileName(self, '选择该台光源的 4096 档手动命令表', '', 'CSV (*.csv)')
         if path:
             try:
-                self.table = read_table(Path(path))
-                self.device.setText(f'{self.port.port} · {self.sn} · {Path(path).name}')
-            except (OSError, ValueError) as exc:
-                self.table = None
-                self.device.setText(f'{self.port.port} · {self.sn}')
+                self.light.load_table(Path(path))
+                self.window.store.set_preference(self.light.table_key(), path)
+                self.status.setText('已选择手动命令表')
+            except (OSError, sqlite3.Error, ValueError) as exc:
                 self.status.setText(str(exc))
             self.sync()
 
@@ -158,28 +194,33 @@ class LightControl(QDialog):
     def sync(self):
         from qt_workbench import display_levels
         busy = bool(self.runner.workers) or self.retired
-        self.link.setText('断开串口' if self.port else '连接并读 SN')
-        self.link.setEnabled(not busy and bool(self.port or self.ports.currentData()))
-        self.ports.setEnabled(not self.port and not busy)
-        self.scan.setEnabled(not self.port and not busy)
-        self.select_table.setVisible(bool(self.port and (self.sn not in KNOWN_DEVICES or not self.table)))
+        self.device.setText(' · '.join(filter(None, (self.light.port.port, self.light.sn, self.light.table_name)))
+                            if self.light.port else '尚未连接')
+        self.link.setText('断开串口' if self.light.port else '连接并读 SN')
+        self.link.setEnabled(not busy and bool(self.light.port or self.ports.currentData()))
+        self.ports.setEnabled(not self.light.port and not busy)
+        self.scan.setEnabled(not self.light.port and not busy)
+        self.select_table.setVisible(bool(self.light.port and (self.light.sn not in KNOWN_DEVICES or not self.light.table)))
         self.select_table.setEnabled(not busy)
         self.inputs.setEnabled(not busy)
         self.device_id.setEnabled(not busy)
         self.on.setEnabled(False)
-        self.off.setEnabled(bool(self.port) and not busy)
+        self.off.setEnabled(bool(self.light.port) and not busy)
         self.send.setEnabled(False)
         self.group_label.setText('')
         try:
+            expected = self.device_id.text().strip().upper()
+            if self.light.sn and expected.startswith('SN') and expected[2:].isdigit() and expected != self.light.sn:
+                raise ValueError(f'当前光源为 {self.light.sn}，目标为 {expected}，请更换连接。')
             group, values = self.settings()
-            self.on.setEnabled(bool(self.port and self.table) and not busy)
+            self.on.setEnabled(bool(self.light.port and self.light.table) and not busy)
             self.group_label.setText(f'{group}　{display_levels(values)}' if self.group_mode else group)
-            if self.table:
-                frame = level_frame(self.table, values)
+            if self.light.table:
+                frame = level_frame(self.light.table, values)
                 if self.basis:
                     from production_calibration_capture import calibration_steps
                     steps = calibration_steps('basis', values)
-                    frame = level_frame(self.table, steps[0])
+                    frame = level_frame(self.light.table, steps[0])
                 self.preview.setText(('首路　' if self.basis else '待发　') + frame.hex(' ').upper())
                 self.send.setEnabled(not busy)
             else:
@@ -188,15 +229,15 @@ class LightControl(QDialog):
             self.preview.setText(str(exc))
         collecting = self.runner.busy('下发采集')
         self.collect.setText('停止采集' if collecting else '逐路下发并采集五色基底' if self.basis else '下发并采集')
-        self.collect.setEnabled(collecting or (self.send.isEnabled() and bool(self.sn and self.device_id.text().strip())))
+        self.collect.setEnabled(collecting or (self.send.isEnabled() and bool(self.light.sn and self.device_id.text().strip())))
         primary = self.next_action()
         for action in (self.scan, self.link, self.select_table, self.collect, self.send):
             highlight_button(action, action is primary)
 
     def next_action(self):
-        if not self.port:
+        if not self.light.port:
             return self.link if self.link.isEnabled() else self.scan if not self.ports.count() else None
-        if not self.table:
+        if not self.light.table:
             return self.select_table
         if not self.collect.isHidden() and self.collect.isEnabled():
             return self.collect
@@ -221,7 +262,7 @@ class LightControl(QDialog):
         device = self.device_id.text().strip()
         try:
             database, usb_port = w.ohsp.capture_source()
-            folder, metadata = w.ohsp.acquisition_target(self.sn, device, levels)
+            folder, metadata = w.ohsp.acquisition_target(self.light.sn, device, levels)
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -233,7 +274,7 @@ class LightControl(QDialog):
         self.capture_state = self.target_state() if self.target_state else None
         self.captured_levels = levels
         self.stop_capture.clear()
-        args = (self.port, self.table, database, folder,
+        args = (self.light.port, self.light.table, database, folder,
                 'basis' if self.basis else 'anchor', levels, self.stop_capture, self.progress.emit)
         pending = w.ohsp.pending
         self.runner.submit('下发采集', lambda: acquire(*args, title=title, metadata=metadata, pending=pending, usb_port=usb_port))
@@ -243,14 +284,14 @@ class LightControl(QDialog):
         if not self.send.isEnabled():
             return
         group, levels = self.settings()
-        frame = level_frame(self.table, levels)
+        frame = level_frame(self.light.table, levels)
         self.dispatch(group, frame)
 
     def dispatch(self, action, frame):
-        if not self.port or self.runner.workers or self.retired:
+        if not self.light.port or self.runner.workers or self.retired:
             return
         self.window.ohsp.cancel()
-        port = self.port
+        port = self.light.port
         # A physical change invalidates the selected pre-adjustment measurement,
         # including when a partial write leaves the device state uncertain.
         if self.group_mode and self.window.levels.isEnabled() and not self.window._transition:
@@ -258,8 +299,6 @@ class LightControl(QDialog):
                 self.window.input_changed()
             else:
                 self.window.file.set_value('', '')
-        self.capture_context = (self.window.context_key() if self.group_mode and
-                                frame.startswith(b'\xfe\x01') and self.window.ohsp.auto else None)
         self.runner.submit(action, lambda: write_frame(port, frame))
         self.status.setText(f'{action} · 正在发送…')
         self.sync()
@@ -267,8 +306,6 @@ class LightControl(QDialog):
     def finished_io(self, action, result, error):
         if action == '下发采集':
             if error:
-                if isinstance(error, LightWriteError):
-                    self.disconnect_port()
                 self.status.setText(f'采集未完成：{error}')
             elif not self.retired and not self.stop_capture.is_set():
                 self.status.setText(f'已保存：{result}')
@@ -286,31 +323,14 @@ class LightControl(QDialog):
                 except (OSError, ValueError) as exc:
                     self.status.setText(f'已保存 {result}，回填失败：{exc}')
         elif error:
-            self.disconnect_port()
             self.status.setText(f'{action}失败：{error}')
         elif action == '读取建档编号':
-            if result != self.sn:
-                self.disconnect_port()
+            if not self.light.port:
                 self.status.setText('光源已更换，请重新连接后调试。')
         elif action == '连接光源':
-            self.port, self.sn = result
-            self.connection_changed.emit()
-            self.device.setText(f'{self.port.port} · {self.sn}')
-            try:
-                self.table = read_table(DEFAULT_TABLE) if self.sn in KNOWN_DEVICES else None
-                self.status.setText('已读取 SN' if self.table else '请为此 SN 选择厂家手动命令表。')
-            except (OSError, ValueError) as exc:
-                self.status.setText(str(exc))
-            try:
-                self.window.store.set_preference('light_port', self.port.port)
-            except (OSError, sqlite3.Error) as exc:
-                self.status.setText(f'串口已连接，未能记住端口：{exc}')
+            self.status.setText(self.light.connect_message)
         else:
             self.status.setText(f'{action} · 串口已写入，请实测确认')
-            if (not self.retired and self.capture_context == self.window.context_key()
-                    and self.window.ohsp.auto and self.window.ohsp.available()):
-                self.window.ohsp.arm(self.sn)
-        self.capture_context = None
         if self.retired:
             self.reject()
         else:
@@ -322,5 +342,6 @@ class LightControl(QDialog):
             self.retired = True
             self.setEnabled(False)
             return
-        self.disconnect_port()
+        self.runner.completed.disconnect(self.finished_io)
+        self.light.changed.disconnect(self.sync)
         super().done(result)

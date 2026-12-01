@@ -2,7 +2,6 @@
 from threading import Event
 
 from calibration_groups import GROUP_CHANNELS, column_mapping
-from production_light import LightWriteError
 from production_calibration_capture import acquire, calibration_steps
 from qt_components import button
 from qt_light_control import LightControl
@@ -96,11 +95,11 @@ class PreparationCapture(LightControl):
         device = self.window.task['device']
         try:
             database, usb_port = capture.capture_source()
-            folder, metadata = capture.acquisition_target(self.sn, device, self.levels if self.key == 'anchor' else ())
+            folder, metadata = capture.acquisition_target(self.light.sn, device, self.levels if self.key == 'anchor' else ())
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        args = (self.port, self.table, database, folder, self.key, self.levels)
+        args = (self.light.port, self.light.table, database, folder, self.key, self.levels)
         pending = capture.pending
         self.runner.submit('标定采集', lambda: acquire(*args, self.stop, self.progress.emit,
                                                    metadata=metadata, pending=pending, usb_port=usb_port))
@@ -114,8 +113,6 @@ class PreparationCapture(LightControl):
             self.reject()
             return
         if error:
-            if isinstance(error, LightWriteError):
-                self.disconnect_port()
             self.status.setText(f'采集未完成：{error}')
         elif self.snapshot == self.field_state() and not self.stop.is_set() and self.form.isEnabled():
             if self.key == 'anchor':

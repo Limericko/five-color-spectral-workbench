@@ -19,6 +19,8 @@ def test_manual_frames_and_corrupt_cells():
 
 
 class FakePort:
+    port = 'COM_TEST'
+
     def __init__(self, reply):
         self.reply = reply
         self.frames = []

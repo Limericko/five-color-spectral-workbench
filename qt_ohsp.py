@@ -35,7 +35,6 @@ class OhspCapture(QWidget):
         self.stop_usb = None
         self._database = window.store.preference('ohsp_path')
         self.csv_directory = window.store.preference('ohsp_csv_directory', '')
-        self.auto = bool(window.store.preference('ohsp_auto', True))
         self.capture = button(self.capture_label(), self.toggle)
         self.trigger = button('启动单测', self.start_test)
         self.trigger.hide()
@@ -53,10 +52,6 @@ class OhspCapture(QWidget):
             action.triggered.connect(lambda checked, mode=enabled: self.set_mode(mode))
         self.port_action = menu.addAction('选择光谱仪 USB 端口…', self.choose_port)
         menu.addSeparator()
-        option = menu.addAction('分组下发档位后自动采集或等候')
-        option.setCheckable(True)
-        option.setChecked(self.auto)
-        option.toggled.connect(self.set_auto)
         self.profile_action = menu.addAction('选择 OHSP 的 profiles 目录…', self.choose_profiles)
         self.detect_action = menu.addAction('用一次单测查找回读库…', self.detect_database)
         self.file_action = menu.addAction('选择 OHSP 数据库文件…', self.choose)
@@ -149,10 +144,6 @@ class OhspCapture(QWidget):
         self.status.setText(f'CSV 保存目录：{self.csv_folder()}')
         self.window.notify(self.status.text())
 
-    def set_auto(self, enabled):
-        self.auto = enabled
-        self.window.store.set_preference('ohsp_auto', enabled)
-
     @property
     def path(self):
         if self._database:
@@ -173,8 +164,7 @@ class OhspCapture(QWidget):
         return matches[0] if matches else ohsp.DEFAULT_DB
 
     def update_database_actions(self):
-        light = self.window._tools.get('光源控制')
-        idle = self.context is None and not self.runner.workers and not (light and light.runner.workers) and not self.window.runner.workers
+        idle = self.context is None and not self.runner.workers and not self.window.light.runner.workers and not self.window.runner.workers
         self.modes.setEnabled(idle)
         self.port_action.setEnabled(idle and self.usb)
         for action in (self.profile_action, self.detect_action, self.file_action):
@@ -255,7 +245,7 @@ class OhspCapture(QWidget):
     def available(self):
         w = self.window
         light = w._tools.get('光源控制')
-        return (not hasattr(light, 'form') and (not light or not light.runner.workers) and
+        return (not hasattr(light, 'form') and not w.light.runner.workers and
                 w.group is not None and w.batch and not w._transition and w.tabs.currentIndex() == 0
                 and w.production.currentWidget() is w.tuning and w.tuning.isEnabled()
                 and w.levels.isEnabled() and not w.levels.invalid_reason()
@@ -266,9 +256,8 @@ class OhspCapture(QWidget):
         if not self.available():
             self.status.setText('请先选组并填好五路实际档位。')
             return
-        light = self.window._tools.get('光源控制')
         context = self.window.context_key()
-        sn = sn or getattr(light, 'sn', '')
+        sn = sn or self.window.light.sn
         device = self.window.task['device']
         if not sn and self.window.task.get('chassis') is not None:
             sn = device

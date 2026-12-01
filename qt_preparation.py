@@ -77,8 +77,7 @@ class NewTaskDialog(QDialog):
         self.refresh_ports()
 
     def refresh_ports(self):
-        light = self.workbench._tools.get('光源控制')
-        connected = getattr(getattr(light, 'port', None), 'port', '')
+        connected = getattr(self.workbench.light.port, 'port', '')
         selected = connected or self.ports.currentData() or self.workbench.store.preference('light_port', '')
         with QSignalBlocker(self.ports):
             self.ports.clear()
@@ -100,17 +99,17 @@ class NewTaskDialog(QDialog):
             self.error.setText('选择光源使用的串口后自动读号。' if self.ports.count() else
                                '未找到串口，请连接光源后刷新。')
             return
-        light = self.workbench._tools.get('光源控制')
-        shared = getattr(light, 'port', None)
+        light = self.workbench.light
+        shared = light.port
         self.reader = self.runner
         if shared and shared.port == name:
-            if light.runner.workers or light.retired:
+            if light.runner.workers:
                 self.error.setText('光源正在使用，请稍后重新读取。')
                 return
             self.reader = light.runner
             self.reader.completed.connect(self.read_finished)
             self.reader.submit('读取建档编号', lambda: read_light_sn(shared))
-            light.sync()
+            light.changed.emit()
         else:
             self.runner.submit('读取建档编号', lambda: probe_light_sn(name))
         self.ports.setEnabled(False)
@@ -143,7 +142,7 @@ class NewTaskDialog(QDialog):
         self.fields['chassis'].setFocus()
 
     def done(self, result):
-        if self.runner.workers:
+        if self.reader and self.reader.workers:
             self.pending_close = True
             self.setEnabled(False)
             return

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-APP_VERSION = '2026.12.01.1'
+APP_VERSION = '2026.12.01.2'
 BUILD_LABEL = '生产工作台候选版'
 
 
