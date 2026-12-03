@@ -401,6 +401,25 @@ def test_cie_corrupt_data_is_rejected(tmp_path, monkeypatch):
         color.load_cmf.cache_clear()
 
 
+def test_cie_reference_accepts_lf_and_crlf_checkouts(tmp_path, monkeypatch):
+    # The same CIE lines are checked out with LF on Linux and CRLF on Windows;
+    # both byte forms are pinned, anything else stays rejected.
+    raw_lf = (ROOT / 'data/reference/CIE_xyz_1931_2deg.csv').read_bytes().replace(b'\r\n', b'\n')
+    raw_crlf = raw_lf.replace(b'\n', b'\r\n')
+    for name, payload, expected in (
+            ('lf.csv', raw_lf, color.CMF_MD5_LF),
+            ('crlf.csv', raw_crlf, color.CMF_MD5)):
+        assert hashlib.md5(payload).hexdigest() == expected
+        path = tmp_path / name
+        path.write_bytes(payload)
+        color.load_cmf.cache_clear()
+        try:
+            monkeypatch.setattr(color, 'resource_path', lambda relative: path)
+            assert color.load_cmf().shape == (471, 4)
+        finally:
+            color.load_cmf.cache_clear()
+
+
 def test_no_color_extrapolation_beyond_reference():
     with pytest.raises(ValueError, match='禁止外推'):
         color.compute_chromaticity(np.array([350., 850.]), np.ones(2))

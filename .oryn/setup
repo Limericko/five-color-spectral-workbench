@@ -2,6 +2,15 @@
 # Oryn orb setup for the five-colour spectral workbench.
 # Idempotent: installs the pinned CPython 3.13 dev/test environment once,
 # then only verifies versions on later runs.
+#
+# Linux development/test environment only. Windows release builds need their
+# own venv installed from requirements-production.lock (pyinstaller, pefile,
+# pywin32-ctypes, ...); do not point build_production_release.py at this venv.
+#
+# Known limitation: on an X11 desktop the full GUI suite stalls in
+# tests/test_qt_production.py::test_engineering_windows_stay_editable_and_busy_child_finishes_before_exit.
+# That suite requires an interactive Windows desktop (see README) and is the
+# release gate executed on Windows; this script neither skips nor alters it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
