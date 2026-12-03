@@ -64,6 +64,7 @@ def test_distribution_checks_full_copy_missing_and_corrupt_files(tmp_path):
     dependency = package/'_internal/library.dll'
     dependency.write_bytes(b'fixture-dependency')
     archive = integrity.write_distribution(package, 'test-version')
+    assert archive.name == f'{package.name}_test-version_完整包.zip'
     with zipfile.ZipFile(archive) as zipped:
         assert zipped.testzip() is None
         assert package.name + '/五色光源重建工具.pkg' in zipped.namelist()

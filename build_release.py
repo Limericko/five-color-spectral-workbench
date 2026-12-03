@@ -1,8 +1,4 @@
-"""Build an isolated, versioned Windows package and verify the packaged executable.
-
-Run with Python 3.13: py -3.13 build_release.py
-Existing environments, releases and executables are never replaced.
-"""
+"""Historical Tk build procedure. Current Qt builds use build_production_release.py."""
 from __future__ import annotations
 
 import argparse
@@ -128,4 +124,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit('历史 Tk 构建脚本。构建生产工作台请使用 build_production_release.py。')

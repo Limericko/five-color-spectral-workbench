@@ -55,6 +55,13 @@ def test_preparation_selects_standard_group_and_restores_it(qapp):
     form.close()
 
 
+def test_release_version_matches_window_and_build_information():
+    from build_production_release import VERSION as release_version
+    from qt_workbench import VERSION as window_version
+    from runtime_support import APP_VERSION, build_information
+    assert release_version == window_version == build_information()['app_version'] == APP_VERSION
+
+
 @pytest.fixture
 def window(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr('production_usb.usb_ports', lambda: [])

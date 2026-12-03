@@ -57,6 +57,8 @@ def run(app, folder):
                              dict(path='', column='', actual=list(map(str, batch.anchor_levels))))
     store.confirm(task['id'], 1, store.get_task(task['id'])['revision'])
     window = ProductionWindow(store)
+    import runtime_support
+    assert window.windowTitle().endswith(runtime_support.build_information()['app_version']), '窗口与构建版本不一致'
     window.resize(1100, 740)
     window.show()
     window.open_task(task['id'])

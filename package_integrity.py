@@ -71,7 +71,7 @@ def write_manifest(package, version):
 def write_distribution(package, version):
     write_checker(package)
     document = write_manifest(package, version)
-    archive = package.parent / f'五色光源重建工具_{version}_完整包.zip'
+    archive = package.parent / f'{package.name}_{version}_完整包.zip'
     # Only immutable, manifested files are distributed; no local runtime logs.
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zipped:
         for relative in (*document['files'], 'package_manifest.json'):

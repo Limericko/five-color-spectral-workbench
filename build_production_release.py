@@ -11,9 +11,9 @@ import subprocess
 import sys
 
 from package_integrity import write_distribution
+from runtime_support import APP_VERSION as VERSION, BUILD_LABEL
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2026.12.01.2-RC34'
 
 
 def run(command, log, env, **kwargs):
@@ -41,11 +41,19 @@ def validate_report(root, name):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--signtool', type=Path, help='Absolute path to Windows SDK signtool.exe.')
+    parser.add_argument('--certificate-thumbprint', help='Signing certificate in CurrentUser/My.')
+    parser.add_argument('--timestamp-url', help='RFC 3161 timestamp service for the signing certificate.')
     parser.add_argument('--verified-tests', type=Path,
                         help='Use a fresh passing JUnit report whose source hashes match its sibling tests_source.json.')
     args = parser.parse_args()
-    if sys.version_info[:2] != (3, 13):
-        raise RuntimeError('使用专用Python3.13构建环境。')
+    signing = (args.signtool, args.certificate_thumbprint, args.timestamp_url)
+    if any(signing) and not all(signing):
+        parser.error('签名需要同时指定 --signtool、--certificate-thumbprint 和 --timestamp-url。')
+    if args.signtool and not (args.signtool.is_absolute() and args.signtool.is_file()):
+        parser.error('--signtool 需要已安装工具的绝对路径。')
+    if sys.platform != 'win32' or sys.maxsize <= 2**32 or sys.version_info[:2] != (3, 13):
+        raise RuntimeError('使用 Windows x64 的专用 Python 3.13 构建环境。')
     for lock in ('requirements-build.lock', 'requirements-production.lock'):
         for line in (ROOT / lock).read_text(encoding='utf-8').splitlines():
             if '==' in line and not line.startswith('#'):
@@ -108,6 +116,10 @@ def main():
              '--workpath', str(release / '_build'), 'production_workbench.spec'], log, env)
         package = release / '五色光源生产工作台'
         exe = package / '五色光源生产工作台.exe'
+        if args.signtool:
+            run([str(args.signtool), 'sign', '/sha1', args.certificate_thumbprint, '/fd', 'SHA256',
+                 '/tr', args.timestamp_url, '/td', 'SHA256', str(exe)], log, env)
+            run([str(args.signtool), 'verify', '/pa', '/v', str(exe)], log, env)
         for name in ('requirements-build.lock', 'requirements-production.lock'):
             shutil.copy2(ROOT / name, package / name)
         shutil.copy2(ROOT / 'docs/生产工作台使用说明.md', package / '使用说明.md')
@@ -153,20 +165,21 @@ def main():
         hidden = subprocess.STARTUPINFO()
         hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         hidden.wShowWindow = 0
-        run([str(exe), '--self-check'], log, env, startupinfo=hidden, timeout=150)
-        result_file = package / 'production_self_check_result.txt'
-        if not result_file.is_file() or not result_file.read_text(encoding='utf-8').startswith('PRODUCTION_SELF_CHECK_OK'):
-            raise RuntimeError('候选包自检结果缺失。')
         forbidden = [p for p in package.rglob('*') if p.name.lower() in ('_tkinter.pyd', 'tk86t.dll', 'tcl86t.dll')]
         if forbidden:
             raise RuntimeError(f'新包混入Tk依赖：{forbidden}')
-        if (package / '_internal/icuuc.dll').exists():
+        if any((package / '_internal').rglob('icu*.dll')):
             raise RuntimeError('意外打包非系统ICU；请核对依赖来源，禁止交付。')
         (package / 'build_info.json').write_text(json.dumps(dict(
-            app_version=VERSION, build_label='生产工作台候选版', built_at=datetime.now().isoformat(),
+            app_version=VERSION, build_label=BUILD_LABEL, built_at=datetime.now().isoformat(),
+            signing_certificate=args.certificate_thumbprint,
             python=sys.version, source_and_data_sha256=hashes,
             validation='local tests + packaged self-check; target-machine, real-DPI, 8h soak pending',
             packaging='onedir / external PKG / Qt-only / no UPX'), ensure_ascii=False, indent=2), encoding='utf-8')
+        run([str(exe), '--self-check'], log, env, startupinfo=hidden, timeout=150)
+        result_file = package / 'production_self_check_result.txt'
+        if not result_file.is_file() or result_file.read_text(encoding='utf-8').strip() != 'PRODUCTION_SELF_CHECK_OK':
+            raise RuntimeError('候选包自检结果缺失。')
         archive = write_distribution(package, VERSION)
         relative = exe.relative_to(ROOT)
         (ROOT / '启动生产候选版.ps1').write_text(

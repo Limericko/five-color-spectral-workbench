@@ -28,7 +28,7 @@ from green_peak_tuning import measure_peaks, green_advice, EQUAL_TOLERANCE, form
 from production_advice import level_advice
 import production_service as service
 
-VERSION = '2026.12.01.2 RC34'
+from runtime_support import APP_VERSION as VERSION
 
 
 def display_levels(values):

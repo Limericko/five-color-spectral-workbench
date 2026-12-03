@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-APP_VERSION = '2026.12.01.2'
+APP_VERSION = '2026.12.01.2-RC34'
 BUILD_LABEL = '生产工作台候选版'
 
 
@@ -56,7 +56,8 @@ def build_information() -> dict:
     if getattr(sys, 'frozen', False) and manifest.is_file():
         try:
             information = json.loads(manifest.read_text(encoding='utf-8'))
-            information['app_version'] = APP_VERSION
+            if information.get('app_version') != APP_VERSION:
+                raise RuntimeError('程序与 build_info.json 的版本不一致，请重新解压完整包。')
             return information
         except (OSError, ValueError):
             pass
