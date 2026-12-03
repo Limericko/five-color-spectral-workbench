@@ -88,6 +88,33 @@ fi
 uv pip uninstall --python "$ROOT/.venv/bin/python" \
   altgraph pefile pyinstaller pyinstaller-hooks-contrib pywin32-ctypes >/dev/null 2>&1 || true
 
+# matplotlib does not understand fontconfig aliases, and the Windows font names
+# used by the reports (Microsoft YaHei / SimHei) do not exist on Linux. Install a
+# real Simplified Chinese family and verify matplotlib resolves it, rebuilding its
+# font cache if a previous cache was built before the package was installed.
+# Keep a TrueType family: reports embed pdf.fonttype 42, while CFF/OTF fonts
+# (Source Han Sans, Noto CJK) produce font-type mismatch warnings in viewers.
+step "ensuring Simplified Chinese font for PDF reports"
+cjk_pkg=wqy-microhei
+cjk_family='WenQuanYi Micro Hei'
+if ! pacman -Q "$cjk_pkg" >/dev/null 2>&1; then
+  sudo pacman -Syu --needed --noconfirm "$cjk_pkg"
+  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+fi
+if ! "$ROOT/.venv/bin/python" - "$cjk_family" <<'PY'
+import sys
+from matplotlib import font_manager
+print(f'CJK font: {font_manager.findfont(sys.argv[1], fallback_to_default=False)}')
+PY
+then
+  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+  "$ROOT/.venv/bin/python" - "$cjk_family" <<'PY'
+import sys
+from matplotlib import font_manager
+print(f'CJK font: {font_manager.findfont(sys.argv[1], fallback_to_default=False)}')
+PY
+fi
+
 step "writing persistent PATH hook into ~/.profile"
 hook='# >>> oryn project env >>>'
 if ! grep -qF "$hook" "$HOME/.profile" 2>/dev/null; then

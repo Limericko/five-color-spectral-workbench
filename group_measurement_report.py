@@ -20,7 +20,7 @@ from spectrum_display import reset_spectrum_view
 from custom_groups import group_ids, display_number, group_caption
 
 STYLE = {'font.family': 'sans-serif',
-         'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'DejaVu Sans'],
+         'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'WenQuanYi Micro Hei', 'DejaVu Sans'],
          'axes.unicode_minus': False, 'pdf.fonttype': 42,
          'text.usetex': False, 'text.parse_math': False}
 

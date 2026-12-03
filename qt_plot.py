@@ -14,7 +14,7 @@ from matplotlib import rc_context, rcParams
 from qt_components import button, label, ChoiceButtons, WrapLayout, theme_tokens, mono_font
 from spectrum_display import reset_spectrum_view, visible_extrema, DISPLAY_BAND
 
-rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'DejaVu Sans']
+rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'WenQuanYi Micro Hei', 'DejaVu Sans']
 rcParams['axes.unicode_minus'] = False
 
 
@@ -27,7 +27,7 @@ class SpectrumCanvas(FigureCanvasQTAgg):
     bounds_changed = Signal(float, float)
 
     def __init__(self, *, show_prediction=False):
-        with rc_context({'font.sans-serif': ['Microsoft YaHei', 'DejaVu Sans'],
+        with rc_context({'font.sans-serif': ['Microsoft YaHei', 'WenQuanYi Micro Hei', 'DejaVu Sans'],
                          'axes.unicode_minus': False}):
             t = theme_tokens('light')
             figure = Figure(figsize=(8, 4), facecolor=t['plot_bg'])

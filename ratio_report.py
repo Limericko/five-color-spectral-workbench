@@ -52,7 +52,7 @@ class Report:
     """A single A4 page; file names are shortened to keep the layout stable."""
     def __init__(self, exported_at):
         self.exported_at = exported_at
-        self.font = FontProperties(family=['Microsoft YaHei', 'SimHei', 'DejaVu Sans'])
+        self.font = FontProperties(family=['Microsoft YaHei', 'SimHei', 'WenQuanYi Micro Hei', 'DejaVu Sans'])
         self.figure = Figure(figsize=(WIDTH / 72, HEIGHT / 72), dpi=100, facecolor='white')
         self.pages = [self.figure]
         self.renderer = FigureCanvasAgg(Figure(figsize=(1, 1), dpi=72)).get_renderer()
@@ -214,7 +214,7 @@ def export_ratio_report(path, api, reconstruction, validation, plans, manifest, 
     path = Path(path)
     temporary = path.with_suffix('.pdf.part')
     with rc_context({'font.family': 'sans-serif',
-                     'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'DejaVu Sans'],
+                     'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'WenQuanYi Micro Hei', 'DejaVu Sans'],
                      'axes.unicode_minus': False, 'pdf.fonttype': 42,
                      'text.usetex': False, 'text.parse_math': False}):
         report = build_report(api, reconstruction, validation, plans, manifest, prediction)
