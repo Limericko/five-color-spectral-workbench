@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Oryn orb setup for the five-colour spectral workbench.
+# Idempotent: installs the pinned CPython 3.13 dev/test environment once,
+# then only verifies versions on later runs.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+step() { echo "[setup +${SECONDS}s] $*"; }
+
+# Windows-only release tooling from requirements-build.lock cannot be installed
+# on Linux; everything else (runtime, GUI, test dependencies) is pinned there.
+EXCLUDED='^(altgraph|pefile|pyinstaller|pyinstaller-hooks-contrib|pywin32-ctypes)=='
+REQ="$(mktemp)"
+trap 'rm -f "$REQ"' EXIT
+grep -hE '^[A-Za-z0-9_.-]+==' requirements-build.lock requirements-production.lock \
+  | grep -vE "$EXCLUDED" | sort -u > "$REQ"
+
+verify_env() {
+  "$ROOT/.venv/bin/python" - "$REQ" <<'PY'
+import importlib.metadata as metadata
+import pathlib
+import sys
+import tkinter
+
+expected = [line.strip().split('==') for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+missing = []
+for name, version in expected:
+    try:
+        actual = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        actual = None
+    if actual != version:
+        missing.append((name, version, actual))
+if missing:
+    raise SystemExit(f'dependency mismatch: {missing}')
+from PySide6.QtCore import qVersion
+import matplotlib
+import numpy
+import scipy
+import serial
+print(f'python {sys.version.split()[0]} tk {tkinter.TkVersion} '
+      f'qt {qVersion()} numpy {numpy.__version__} scipy {scipy.__version__} '
+      f'matplotlib {matplotlib.__version__} pyserial {serial.VERSION}')
+PY
+}
+
+step "ensuring Qt xcb runtime libraries"
+qt_libs=(libxkbcommon-x11 xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil)
+missing=()
+for pkg in "${qt_libs[@]}"; do
+  pacman -Q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+if ((${#missing[@]})); then
+  sudo pacman -Syu --needed --noconfirm "${missing[@]}"
+fi
+
+step "ensuring CPython 3.13 toolchain (uv)"
+command -v uv >/dev/null || { echo 'uv is required' >&2; exit 1; }
+uv python install 3.13 >/dev/null
+
+if ! "$ROOT/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null; then
+  step "creating .venv with Python 3.13"
+  rm -rf "$ROOT/.venv"
+  uv venv --python 3.13 "$ROOT/.venv" >/dev/null
+fi
+
+if verify_env >/tmp/oryn-env-verify.log 2>&1; then
+  step "pinned dependencies already satisfied"
+  cat /tmp/oryn-env-verify.log
+else
+  step "installing locked dependencies into .venv"
+  uv pip install --python "$ROOT/.venv/bin/python" -r "$REQ" >/dev/null
+  step "verifying installed versions"
+  verify_env
+fi
+
+# A previous run (or a Windows lock) must not leave release-only packages behind.
+uv pip uninstall --python "$ROOT/.venv/bin/python" \
+  altgraph pefile pyinstaller pyinstaller-hooks-contrib pywin32-ctypes >/dev/null 2>&1 || true
+
+step "writing persistent PATH hook into ~/.profile"
+hook='# >>> oryn project env >>>'
+if ! grep -qF "$hook" "$HOME/.profile" 2>/dev/null; then
+  cat >> "$HOME/.profile" <<'SH'
+
+# >>> oryn project env >>>
+export PATH="$HOME/workspace/repo/.venv/bin:$HOME/.local/bin:$PATH"
+# <<< oryn project env <<<
+SH
+fi
+
+step "done"
