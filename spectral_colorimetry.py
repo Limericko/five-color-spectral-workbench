@@ -18,7 +18,13 @@ from optional_solvers import minimize_scalar
 
 from runtime_support import resource_path
 
+# MD5 of the official CIE CSV (360-830 nm, 1 nm). The distributed file uses
+# CRLF; a Linux checkout with autocrlf unset contains the same lines with LF.
+# Both variants are accepted so the checksum stays byte-exact per checkout
+# instead of depending on git's line-ending conversion.
 CMF_MD5 = '17cca777db64b17170f06f67ce9d3ab7'
+CMF_MD5_LF = '5a60da02f27032ef3c050dfd1e913f0f'
+CMF_MD5_VARIANTS = frozenset((CMF_MD5, CMF_MD5_LF))
 CMF_DOI = '10.25039/CIE.DS.xvudnb9b'
 CCT_MIN_K = 1000.0
 CCT_MAX_K = 100000.0
@@ -51,7 +57,7 @@ def quadrature_weights(wavelengths: np.ndarray) -> np.ndarray:
 def load_cmf() -> np.ndarray:
     path = resource_path('data/reference/CIE_xyz_1931_2deg.csv')
     raw = path.read_bytes()
-    if hashlib.md5(raw).hexdigest() != CMF_MD5:
+    if hashlib.md5(raw).hexdigest() not in CMF_MD5_VARIANTS:
         raise ValueError('CIE 参考数据校验失败，请重新安装完整发布包。')
     values = np.loadtxt(path, delimiter=',')
     if values.shape != (471, 4) or not np.array_equal(values[:, 0], np.arange(360, 831)):

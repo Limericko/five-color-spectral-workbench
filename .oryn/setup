@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Oryn orb setup for the five-colour spectral workbench.
+# Idempotent: installs the pinned CPython 3.13 dev/test environment once,
+# then only verifies versions on later runs.
+#
+# Linux development/test environment only. Windows release builds need their
+# own venv installed from requirements-production.lock (pyinstaller, pefile,
+# pywin32-ctypes, ...); do not point build_production_release.py at this venv.
+#
+# Known limitation: on an X11 desktop the full GUI suite stalls in
+# tests/test_qt_production.py::test_engineering_windows_stay_editable_and_busy_child_finishes_before_exit.
+# That suite requires an interactive Windows desktop (see README) and is the
+# release gate executed on Windows; this script neither skips nor alters it.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+step() { echo "[setup +${SECONDS}s] $*"; }
+
+# Windows-only release tooling from requirements-build.lock cannot be installed
+# on Linux; everything else (runtime, GUI, test dependencies) is pinned there.
+EXCLUDED='^(altgraph|pefile|pyinstaller|pyinstaller-hooks-contrib|pywin32-ctypes)=='
+REQ="$(mktemp)"
+trap 'rm -f "$REQ"' EXIT
+grep -hE '^[A-Za-z0-9_.-]+==' requirements-build.lock requirements-production.lock \
+  | grep -vE "$EXCLUDED" | sort -u > "$REQ"
+
+verify_env() {
+  "$ROOT/.venv/bin/python" - "$REQ" <<'PY'
+import importlib.metadata as metadata
+import pathlib
+import sys
+import tkinter
+
+expected = [line.strip().split('==') for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+missing = []
+for name, version in expected:
+    try:
+        actual = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        actual = None
+    if actual != version:
+        missing.append((name, version, actual))
+if missing:
+    raise SystemExit(f'dependency mismatch: {missing}')
+from PySide6.QtCore import qVersion
+import matplotlib
+import numpy
+import scipy
+import serial
+print(f'python {sys.version.split()[0]} tk {tkinter.TkVersion} '
+      f'qt {qVersion()} numpy {numpy.__version__} scipy {scipy.__version__} '
+      f'matplotlib {matplotlib.__version__} pyserial {serial.VERSION}')
+PY
+}
+
+verify_cjk() {
+  "$ROOT/.venv/bin/python" - 'Noto Sans SC' <<'PY'
+import sys
+from matplotlib import font_manager
+family = sys.argv[1]
+regular = font_manager.findfont(family, fallback_to_default=False)
+bold = font_manager.findfont(font_manager.FontProperties(family=family, weight='bold'),
+                             fallback_to_default=False)
+if regular == bold:
+    raise SystemExit(f'{family}: bold resolves to the regular face')
+print(f'CJK fonts: {regular} / {bold}')
+PY
+}
+
+step "ensuring Qt xcb runtime libraries"
+qt_libs=(libxkbcommon-x11 xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil)
+missing=()
+for pkg in "${qt_libs[@]}"; do
+  pacman -Q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+if ((${#missing[@]})); then
+  sudo pacman -Syu --needed --noconfirm "${missing[@]}"
+fi
+
+step "ensuring CPython 3.13 toolchain (uv)"
+command -v uv >/dev/null || { echo 'uv is required' >&2; exit 1; }
+uv python install 3.13 >/dev/null
+
+if ! "$ROOT/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null; then
+  step "creating .venv with Python 3.13"
+  rm -rf "$ROOT/.venv"
+  uv venv --python 3.13 "$ROOT/.venv" >/dev/null
+fi
+
+if verify_env >/tmp/oryn-env-verify.log 2>&1; then
+  step "pinned dependencies already satisfied"
+  cat /tmp/oryn-env-verify.log
+else
+  step "installing locked dependencies into .venv"
+  uv pip install --python "$ROOT/.venv/bin/python" -r "$REQ" >/dev/null
+  step "verifying installed versions"
+  verify_env
+fi
+
+# A previous run (or a Windows lock) must not leave release-only packages behind.
+uv pip uninstall --python "$ROOT/.venv/bin/python" \
+  altgraph pefile pyinstaller pyinstaller-hooks-contrib pywin32-ctypes >/dev/null 2>&1 || true
+
+# matplotlib does not understand fontconfig aliases, and the Windows font names
+# used by the reports (Microsoft YaHei / SimHei) do not exist on Linux. Generate a
+# Simplified Chinese family with real Regular and Bold faces from the pinned
+# variable font: reports embed pdf.fonttype 42, which needs TrueType outlines
+# (CFF fonts such as Noto CJK trigger font-type mismatch warnings), and headings
+# ask for bold. Verify both weights resolve, rebuilding matplotlib's cache when
+# it predates the installed files.
+step "ensuring Simplified Chinese fonts for PDF reports"
+font_dir="$HOME/.local/share/fonts/noto-sans-sc"
+font_url='https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf'
+if [ ! -s "$font_dir/NotoSansSC-Regular.ttf" ] || [ ! -s "$font_dir/NotoSansSC-Bold.ttf" ]; then
+  command -v curl >/dev/null || { echo 'curl is required' >&2; exit 1; }
+  mkdir -p "$font_dir"
+  curl -fsSL --retry 3 "$font_url" -o "$font_dir/NotoSansSC-Variable.ttf"
+  "$ROOT/.venv/bin/python" - "$font_dir" <<'PY'
+import pathlib
+import sys
+
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+
+folder = pathlib.Path(sys.argv[1])
+source = folder / 'NotoSansSC-Variable.ttf'
+for weight, style in ((400, 'Regular'), (700, 'Bold')):
+    font = TTFont(source)
+    instantiateVariableFont(font, {'wght': weight}, inplace=True, optimize=False,
+                            updateFontNames=True)
+    font.save(folder / f'NotoSansSC-{style}.ttf')
+PY
+  rm -f "$font_dir/NotoSansSC-Variable.ttf"
+  fc-cache -f >/dev/null 2>&1
+  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+fi
+if ! verify_cjk; then
+  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+  verify_cjk
+fi
+
+step "writing persistent PATH hook into ~/.profile"
+hook='# >>> oryn project env >>>'
+if ! grep -qF "$hook" "$HOME/.profile" 2>/dev/null; then
+  cat >> "$HOME/.profile" <<'SH'
+
+# >>> oryn project env >>>
+export PATH="$HOME/workspace/repo/.venv/bin:$HOME/.local/bin:$PATH"
+# <<< oryn project env <<<
+SH
+fi
+
+step "done"

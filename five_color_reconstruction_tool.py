@@ -49,7 +49,8 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 from matplotlib import rcParams
 
-rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'Arial Unicode MS', 'DejaVu Sans']
+rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'Noto Sans SC',
+                               'Arial Unicode MS', 'DejaVu Sans']
 rcParams['axes.unicode_minus'] = False
 
 
