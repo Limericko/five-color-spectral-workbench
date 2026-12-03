@@ -54,6 +54,20 @@ print(f'python {sys.version.split()[0]} tk {tkinter.TkVersion} '
 PY
 }
 
+verify_cjk() {
+  "$ROOT/.venv/bin/python" - 'Noto Sans SC' <<'PY'
+import sys
+from matplotlib import font_manager
+family = sys.argv[1]
+regular = font_manager.findfont(family, fallback_to_default=False)
+bold = font_manager.findfont(font_manager.FontProperties(family=family, weight='bold'),
+                             fallback_to_default=False)
+if regular == bold:
+    raise SystemExit(f'{family}: bold resolves to the regular face')
+print(f'CJK fonts: {regular} / {bold}')
+PY
+}
+
 step "ensuring Qt xcb runtime libraries"
 qt_libs=(libxkbcommon-x11 xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil)
 missing=()
@@ -89,30 +103,41 @@ uv pip uninstall --python "$ROOT/.venv/bin/python" \
   altgraph pefile pyinstaller pyinstaller-hooks-contrib pywin32-ctypes >/dev/null 2>&1 || true
 
 # matplotlib does not understand fontconfig aliases, and the Windows font names
-# used by the reports (Microsoft YaHei / SimHei) do not exist on Linux. Install a
-# real Simplified Chinese family and verify matplotlib resolves it, rebuilding its
-# font cache if a previous cache was built before the package was installed.
-# Keep a TrueType family: reports embed pdf.fonttype 42, while CFF/OTF fonts
-# (Source Han Sans, Noto CJK) produce font-type mismatch warnings in viewers.
-step "ensuring Simplified Chinese font for PDF reports"
-cjk_pkg=wqy-microhei
-cjk_family='WenQuanYi Micro Hei'
-if ! pacman -Q "$cjk_pkg" >/dev/null 2>&1; then
-  sudo pacman -Syu --needed --noconfirm "$cjk_pkg"
+# used by the reports (Microsoft YaHei / SimHei) do not exist on Linux. Generate a
+# Simplified Chinese family with real Regular and Bold faces from the pinned
+# variable font: reports embed pdf.fonttype 42, which needs TrueType outlines
+# (CFF fonts such as Noto CJK trigger font-type mismatch warnings), and headings
+# ask for bold. Verify both weights resolve, rebuilding matplotlib's cache when
+# it predates the installed files.
+step "ensuring Simplified Chinese fonts for PDF reports"
+font_dir="$HOME/.local/share/fonts/noto-sans-sc"
+font_url='https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf'
+if [ ! -s "$font_dir/NotoSansSC-Regular.ttf" ] || [ ! -s "$font_dir/NotoSansSC-Bold.ttf" ]; then
+  command -v curl >/dev/null || { echo 'curl is required' >&2; exit 1; }
+  mkdir -p "$font_dir"
+  curl -fsSL --retry 3 "$font_url" -o "$font_dir/NotoSansSC-Variable.ttf"
+  "$ROOT/.venv/bin/python" - "$font_dir" <<'PY'
+import pathlib
+import sys
+
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+
+folder = pathlib.Path(sys.argv[1])
+source = folder / 'NotoSansSC-Variable.ttf'
+for weight, style in ((400, 'Regular'), (700, 'Bold')):
+    font = TTFont(source)
+    instantiateVariableFont(font, {'wght': weight}, inplace=True, optimize=False,
+                            updateFontNames=True)
+    font.save(folder / f'NotoSansSC-{style}.ttf')
+PY
+  rm -f "$font_dir/NotoSansSC-Variable.ttf"
+  fc-cache -f >/dev/null 2>&1
   rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
 fi
-if ! "$ROOT/.venv/bin/python" - "$cjk_family" <<'PY'
-import sys
-from matplotlib import font_manager
-print(f'CJK font: {font_manager.findfont(sys.argv[1], fallback_to_default=False)}')
-PY
-then
+if ! verify_cjk; then
   rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
-  "$ROOT/.venv/bin/python" - "$cjk_family" <<'PY'
-import sys
-from matplotlib import font_manager
-print(f'CJK font: {font_manager.findfont(sys.argv[1], fallback_to_default=False)}')
-PY
+  verify_cjk
 fi
 
 step "writing persistent PATH hook into ~/.profile"
