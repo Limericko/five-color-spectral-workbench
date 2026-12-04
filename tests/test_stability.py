@@ -109,6 +109,21 @@ def test_startup_import_failure_and_systemexit_never_fail_silently(monkeypatch, 
     assert any(event[0] == 'startup_window_created' for event in session.events)
 
 
+def test_release_version_single_source_and_distribution_name(tmp_path):
+    import build_production_release as build
+    import qt_workbench
+    import runtime_support as runtime
+
+    assert build.VERSION == runtime.APP_VERSION
+    assert qt_workbench.VERSION == runtime.APP_VERSION
+
+    package = tmp_path / '五色光源生产工作台'
+    package.mkdir()
+    (package / '五色光源生产工作台.exe').write_bytes(b'fixture-executable')
+    archive = integrity.write_distribution(package, runtime.APP_VERSION)
+    assert archive.name == f'{package.name}_{runtime.APP_VERSION}_完整包.zip'
+
+
 def test_user_can_close_startup_before_heavy_imports(monkeypatch):
     import tkinter as tk
     session = FakeSession()
