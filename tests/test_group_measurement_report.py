@@ -30,6 +30,19 @@ def record(batch, number, actual=ANCHOR, scale=1.):
     return gt.record_measurement(api,batch,number,measured,actual)
 
 
+def _cjk_faces():
+    """Return (regular, bold) paths when Noto Sans SC is installed, else None."""
+    from matplotlib import font_manager
+    try:
+        regular = font_manager.findfont('Noto Sans SC', fallback_to_default=False)
+        bold = font_manager.findfont(
+            font_manager.FontProperties(family='Noto Sans SC', weight='bold'),
+            fallback_to_default=False)
+    except ValueError:
+        return None
+    return regular, bold
+
+
 def text(report):
     return '\n'.join(t.get_text() for fig in report.pages for t in fig.texts)
 
@@ -128,6 +141,16 @@ def test_complete_eleven_pdf_csv_font_and_layout(tmp_path,measured_case):
     output = reports.export_group_measurement_report(tmp_path/'report',api,batch,records)
     raw=(output/'十一组实测对比报告.pdf').read_bytes()
     assert raw.startswith(b'%PDF-') and b'/FontFile2' in raw
+    fonts = {name.split(b'+')[-1] for name in re.findall(rb'/BaseFont\s*/([A-Za-z0-9+\-]+)', raw)}
+    faces = _cjk_faces()
+    if faces:
+        assert faces[0] != faces[1]
+        assert any(b'NotoSansSC-Bold' in name for name in fonts)
+        assert any(b'NotoSansSC-Regular' in name for name in fonts)
+    else:
+        # No CJK font installed: reports must still render through a fallback.
+        assert any(name.startswith((b'DejaVuSans', b'MicrosoftYaHei', b'SimHei', b'ArialUnicode'))
+                   for name in fonts)
     assert len(re.findall(rb'/Type\s*/Page\b',raw))==7
     with (output/'十一组实测档位.csv').open(encoding='utf-8-sig') as handle:
         rows=list(csv.DictReader(handle))

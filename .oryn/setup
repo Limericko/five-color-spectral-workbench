@@ -17,6 +17,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 step() { echo "[setup +${SECONDS}s] $*"; }
 
+CJK_FONT_DIR="$HOME/.local/share/fonts/noto-sans-sc"
+CJK_FONT_URL='https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf'
+
 # Windows-only release tooling from requirements-build.lock cannot be installed
 # on Linux; everything else (runtime, GUI, test dependencies) is pinned there.
 EXCLUDED='^(altgraph|pefile|pyinstaller|pyinstaller-hooks-contrib|pywin32-ctypes)=='
@@ -68,6 +71,46 @@ print(f'CJK fonts: {regular} / {bold}')
 PY
 }
 
+cjk_fonts_present() {
+  [ -s "$CJK_FONT_DIR/NotoSansSC-Regular.ttf" ] && [ -s "$CJK_FONT_DIR/NotoSansSC-Bold.ttf" ]
+}
+
+# Best effort: a provisioning orb may be offline or behind a proxy that blocks
+# raw.githubusercontent.com. Fonts only improve PDF rendering; they must not
+# fail setup, so every step here returns non-zero instead of aborting.
+install_cjk_fonts() {
+  command -v curl >/dev/null || { echo '[setup] curl is required to download fonts' >&2; return 1; }
+  mkdir -p "$CJK_FONT_DIR" || return 1
+  local archive="$CJK_FONT_DIR/NotoSansSC-Variable.ttf"
+  rm -f "$archive"
+  if ! curl -fsSL --connect-timeout 5 --max-time 120 --retry 1 "$CJK_FONT_URL" -o "$archive"; then
+    rm -f "$archive"
+    return 1
+  fi
+  if ! "$ROOT/.venv/bin/python" - "$CJK_FONT_DIR" <<'PY'
+import pathlib
+import sys
+
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+
+folder = pathlib.Path(sys.argv[1])
+source = folder / 'NotoSansSC-Variable.ttf'
+for weight, style in ((400, 'Regular'), (700, 'Bold')):
+    font = TTFont(source)
+    instantiateVariableFont(font, {'wght': weight}, inplace=True, optimize=False,
+                            updateFontNames=True)
+    font.save(folder / f'NotoSansSC-{style}.ttf')
+PY
+  then
+    rm -f "$archive"
+    return 1
+  fi
+  rm -f "$archive"
+  fc-cache -f >/dev/null 2>&1 || true
+  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+}
+
 step "ensuring Qt xcb runtime libraries"
 qt_libs=(libxkbcommon-x11 xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil)
 missing=()
@@ -107,37 +150,25 @@ uv pip uninstall --python "$ROOT/.venv/bin/python" \
 # Simplified Chinese family with real Regular and Bold faces from the pinned
 # variable font: reports embed pdf.fonttype 42, which needs TrueType outlines
 # (CFF fonts such as Noto CJK trigger font-type mismatch warnings), and headings
-# ask for bold. Verify both weights resolve, rebuilding matplotlib's cache when
-# it predates the installed files.
-step "ensuring Simplified Chinese fonts for PDF reports"
-font_dir="$HOME/.local/share/fonts/noto-sans-sc"
-font_url='https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf'
-if [ ! -s "$font_dir/NotoSansSC-Regular.ttf" ] || [ ! -s "$font_dir/NotoSansSC-Bold.ttf" ]; then
-  command -v curl >/dev/null || { echo 'curl is required' >&2; exit 1; }
-  mkdir -p "$font_dir"
-  curl -fsSL --retry 3 "$font_url" -o "$font_dir/NotoSansSC-Variable.ttf"
-  "$ROOT/.venv/bin/python" - "$font_dir" <<'PY'
-import pathlib
-import sys
-
-from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
-
-folder = pathlib.Path(sys.argv[1])
-source = folder / 'NotoSansSC-Variable.ttf'
-for weight, style in ((400, 'Regular'), (700, 'Bold')):
-    font = TTFont(source)
-    instantiateVariableFont(font, {'wght': weight}, inplace=True, optimize=False,
-                            updateFontNames=True)
-    font.save(folder / f'NotoSansSC-{style}.ttf')
-PY
-  rm -f "$font_dir/NotoSansSC-Variable.ttf"
-  fc-cache -f >/dev/null 2>&1
-  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+# ask for bold.
+#
+# This step is best effort: an offline or proxied orb must still finish setup.
+# Missing fonts degrade PDF rendering to the fallback family but never fail the
+# script, and a rerun retries the download.
+step "ensuring Simplified Chinese fonts for PDF reports (best effort)"
+if ! cjk_fonts_present; then
+  step "downloading and generating CJK fonts"
+  install_cjk_fonts || true
 fi
-if ! verify_cjk; then
-  rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
-  verify_cjk
+if cjk_fonts_present; then
+  if ! verify_cjk; then
+    rm -f "$HOME"/.cache/matplotlib/fontlist-*.json
+    if ! verify_cjk; then
+      echo '[setup] WARNING: CJK font verification failed; PDF reports will use fallback fonts' >&2
+    fi
+  fi
+else
+  echo '[setup] WARNING: Simplified Chinese fonts unavailable; PDF reports will use fallback fonts' >&2
 fi
 
 step "writing persistent PATH hook into ~/.profile"
